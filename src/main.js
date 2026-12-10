@@ -752,7 +752,11 @@ async function buildRigFromCurrentPhoto({ replace = false } = {}) {
     clearStageRigs();
   }
 
-  const texture = await Assets.load(photoObjectUrl);
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.src = photoObjectUrl;
+  await img.decode();
+  const texture = Texture.from(img);
   const pins = pinner.getPins();
   const newRig = createMeshRig({ texture, pins, options: { showDebug: debugRig } });
   if (dancerManager) dancerManager.addDancer(newRig);
@@ -1216,7 +1220,11 @@ bgImageInput.addEventListener('change', async (e) => {
   const s = await ensureStage();
   const url = URL.createObjectURL(file);
   try {
-    const texture = await Assets.load(url);
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.src = url;
+    await img.decode();
+    const texture = Texture.from(img);
     bgImageTexture = texture;
     if (bgSprite) {
       try { s.world.removeChild(bgSprite); bgSprite.destroy(); } catch {}
