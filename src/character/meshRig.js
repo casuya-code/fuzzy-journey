@@ -1,12 +1,9 @@
 /**
  * meshRig.js
  *
- * 2D mesh-warp rig (simple linear blend skinning) for a photo character.
+ * 2D mesh-warp rig (LBS-style) for a photo character.
  * Subdivides the photo into a grid mesh and deforms vertices based on bone
  * rotations derived from pose angles.
- *
- * API is compatible with the previous puppet rig:
- *   createMeshRig({ texture, pins, options }) -> { container, applyPose, resetPose, destroy, ... }
  */
 
 import { Container, MeshPlane, Graphics } from 'pixi.js';
@@ -16,7 +13,6 @@ function dist(a, b) { return Math.hypot(b.x - a.x, b.y - a.y); }
 function angleDeg(a, b) { return Math.atan2(b.y - a.y, b.x - a.x) * (180 / Math.PI); }
 function toRad(deg) { return (deg * Math.PI) / 180; }
 function mid(a, b) { return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; }
-function lerp(a, b, t) { return a + (b - a) * t; }
 
 function rotatePoint(point, origin, radians) {
   const dx = point.x - origin.x;
@@ -49,19 +45,21 @@ function ensurePins(pins) {
 
 function px(p, w, h) { return { x: p.x * w, y: p.y * h }; }
 
-function closestPointOnSegment(p, a, b) {
+function distanceToSegment(p, a, b) {
   const abx = b.x - a.x;
   const aby = b.y - a.y;
   const abLen2 = abx * abx + aby * aby;
-  if (abLen2 < 1e-6) return { point: { ...a }, t: 0 };
+  if (abLen2 < 1e-6) return dist(p, a);
   let t = ((p.x - a.x) * abx + (p.y - a.y) * aby) / abLen2;
   t = clamp(t, 0, 1);
-  return { point: { x: a.x + abx * t, y: a.y + aby * t }, t };
+  const proj = { x: a.x + abx * t, y: a.y + aby * t };
+  return dist(p, proj);
 }
 
-function distanceToSegment(p, a, b) {
-  const { point } = closestPointOnSegment(p, a, b);
-  return dist(p, point);
+function sideSign(name) {
+  if (name.startsWith('left')) return -1;
+  if (name.startsWith('right')) return 1;
+  return 0;
 }
 
 export function createMeshRig({ texture, pins, options = {} }) {
@@ -76,9 +74,8 @@ export function createMeshRig({ texture, pins, options = {} }) {
   const root = new Container();
   root.label = 'character-mesh-rig';
 
-  // Mesh resolution (higher = smoother, more CPU)
-  const segX = options.segmentsX ?? 18;
-  const segY = options.segmentsY ?? 28;
+  const segX = options.segmentsX ?? 22;
+  const segY = options.segmentsY ?? 32;
   const plane = new MeshPlane({ texture, verticesX: segX, verticesY: segY });
   plane.width = imgW;
   plane.height = imgH;
@@ -88,7 +85,6 @@ export function createMeshRig({ texture, pins, options = {} }) {
   debugGfx.visible = !!options.showDebug;
   root.addChild(debugGfx);
 
-  // Bone definitions (parent-child)
   const bones = [
     { name: 'torso', a: 'hip_center', b: 'shoulder_center', parent: null },
     { name: 'head', a: 'neck', b: 'head', parent: 'torso' },
@@ -110,39 +106,67 @@ export function createMeshRig({ texture, pins, options = {} }) {
     bone.length = Math.max(1, dist(bone.aPt, bone.bPt));
   }
 
-  // Access vertex buffer.
   const pos = plane.geometry.getBuffer('aPosition');
-  // Pixi v8 MeshPlane stores positions in local mesh coords.
   const original = new Float32Array(pos.data.length);
   original.set(pos.data);
 
-  // Precompute vertex bone weights.
   const vertCount = original.length / 2;
   const weights = new Array(vertCount);
 
+  const torsoTop = Math.min(P.neck.y, P.shoulder_center.y);
+  const torsoBottom = Math.max(P.hip_center.y, P.left_hip.y, P.right_hip.y);
+  const torsoWidth = Math.max(dist(P.left_shoulder, P.right_shoulder), dist(P.left_hip, P.right_hip), imgW * 0.2);
+
+  function regionBias(v, bone) {
+    const side = sideSign(bone.name);
+    const centerX = P.hip_center.x;
+    let bias = 1;
+
+    // Penalize limb influence on opposite side of body.
+    if (side !== 0) {
+      const dx = v.x - centerX;
+      if (Math.sign(dx) !== side && Math.abs(dx) > torsoWidth * 0.15) bias *= 0.15;
+    }
+
+    // Vertical bands reduce cross-region warping.
+    if (bone.name === 'head') {
+      if (v.y > P.neck.y + imgH * 0.08) bias *= 0.15;
+    } else if (bone.name === 'torso') {
+      // Torso gets stronger influence in core body.
+      if (v.y >= torsoTop - imgH * 0.05 && v.y <= torsoBottom + imgH * 0.08) bias *= 1.25;
+    } else if (bone.name.includes('Arm') || bone.name.includes('Forearm')) {
+      if (v.y < P.neck.y - imgH * 0.05 || v.y > P.hip_center.y + imgH * 0.15) bias *= 0.35;
+    } else if (bone.name.includes('Thigh') || bone.name.includes('Calf')) {
+      if (v.y < P.hip_center.y - imgH * 0.05) bias *= 0.25;
+    }
+
+    return bias;
+  }
+
   function boneInfluence(v, bone) {
     const d = distanceToSegment(v, bone.aPt, bone.bPt);
-    // Influence radius based on bone length.
-    const radius = Math.max(40, bone.length * 0.75);
-    const w = Math.exp(-(d * d) / (2 * radius * radius));
-    // Slight bias toward the bone's segment area.
-    return w;
+    const radius = Math.max(28, bone.length * (bone.name === 'torso' ? 0.95 : 0.65));
+    const base = Math.exp(-(d * d) / (2 * radius * radius));
+    return base * regionBias(v, bone);
   }
 
   for (let i = 0; i < vertCount; i++) {
-    const vx = original[i * 2];
-    const vy = original[i * 2 + 1];
-    const v = { x: vx, y: vy };
-
-    // Compute raw weights.
+    const v = { x: original[i * 2], y: original[i * 2 + 1] };
     const raw = bones.map((bone) => ({ name: bone.name, w: boneInfluence(v, bone) }));
 
-    // Add a weak torso/root anchor so far-away pixels don't fly off.
-    raw.push({ name: '__root__', w: 0.12 });
+    // Root anchor keeps far pixels stable.
+    raw.push({ name: '__root__', w: 0.08 });
 
-    // Keep top 3 bones for performance/stability.
+    // If inside torso core, bias to torso/root to avoid limb pull.
+    if (v.y >= torsoTop && v.y <= torsoBottom && Math.abs(v.x - P.hip_center.x) < torsoWidth * 0.35) {
+      const torso = raw.find((r) => r.name === 'torso');
+      if (torso) torso.w *= 1.8;
+      const rootW = raw.find((r) => r.name === '__root__');
+      if (rootW) rootW.w *= 1.2;
+    }
+
     raw.sort((a, b) => b.w - a.w);
-    const top = raw.slice(0, 4);
+    const top = raw.slice(0, 4).filter((x) => x.w > 0.0001);
     const sum = top.reduce((s, x) => s + x.w, 0) || 1;
     weights[i] = top.map((x) => ({ name: x.name, w: x.w / sum }));
   }
@@ -154,32 +178,25 @@ export function createMeshRig({ texture, pins, options = {} }) {
   }
 
   function computeBoneWorldRotations(angles) {
-    // Returns rotation delta (radians) per bone in world space.
     const rot = {};
-    // Torso
     const torsoTarget = angles?.torso?.angle != null ? angles.torso.angle : (angles?.torso?.tilt != null ? (-90 + angles.torso.tilt) : null);
     rot.torso = boneTransformForAngle('torso', torsoTarget);
-
     const headTarget = angles?.head?.angle ?? null;
     rot.head = headTarget != null ? boneTransformForAngle('head', headTarget) : rot.torso;
 
-    // Arms
     rot.leftUpperArm = angles?.leftArm?.upperAngle != null ? boneTransformForAngle('leftUpperArm', angles.leftArm.upperAngle) : rot.torso;
     rot.leftForearm = angles?.leftArm?.forearmAngle != null ? boneTransformForAngle('leftForearm', angles.leftArm.forearmAngle) : rot.leftUpperArm;
     rot.rightUpperArm = angles?.rightArm?.upperAngle != null ? boneTransformForAngle('rightUpperArm', angles.rightArm.upperAngle) : rot.torso;
     rot.rightForearm = angles?.rightArm?.forearmAngle != null ? boneTransformForAngle('rightForearm', angles.rightArm.forearmAngle) : rot.rightUpperArm;
 
-    // Legs
     rot.leftThigh = angles?.leftLeg?.thighAngle != null ? boneTransformForAngle('leftThigh', angles.leftLeg.thighAngle) : 0;
     rot.leftCalf = angles?.leftLeg?.calfAngle != null ? boneTransformForAngle('leftCalf', angles.leftLeg.calfAngle) : rot.leftThigh;
     rot.rightThigh = angles?.rightLeg?.thighAngle != null ? boneTransformForAngle('rightThigh', angles.rightLeg.thighAngle) : 0;
     rot.rightCalf = angles?.rightLeg?.calfAngle != null ? boneTransformForAngle('rightCalf', angles.rightLeg.calfAngle) : rot.rightThigh;
-
     return rot;
   }
 
   function computeJointPositions(rot) {
-    // Compute rotated pivots/joints via FK so child bones follow.
     const j = {};
     j.hip_center = { ...P.hip_center };
     j.left_hip = rotatePoint(P.left_hip, P.hip_center, rot.torso);
@@ -187,60 +204,23 @@ export function createMeshRig({ texture, pins, options = {} }) {
     j.neck = rotatePoint(P.neck, P.hip_center, rot.torso);
     j.left_shoulder = rotatePoint(P.left_shoulder, P.hip_center, rot.torso);
     j.right_shoulder = rotatePoint(P.right_shoulder, P.hip_center, rot.torso);
-    j.shoulder_center = rotatePoint(P.shoulder_center, P.hip_center, rot.torso);
 
-    // Arms
-    j.left_elbow = {
-      x: j.left_shoulder.x + (rotatePoint(P.left_elbow, P.left_shoulder, rot.leftUpperArm).x - P.left_shoulder.x),
-      y: j.left_shoulder.y + (rotatePoint(P.left_elbow, P.left_shoulder, rot.leftUpperArm).y - P.left_shoulder.y),
-    };
-    j.left_wrist = {
-      x: j.left_elbow.x + (rotatePoint(P.left_wrist, P.left_elbow, rot.leftForearm).x - P.left_elbow.x),
-      y: j.left_elbow.y + (rotatePoint(P.left_wrist, P.left_elbow, rot.leftForearm).y - P.left_elbow.y),
-    };
-    j.right_elbow = {
-      x: j.right_shoulder.x + (rotatePoint(P.right_elbow, P.right_shoulder, rot.rightUpperArm).x - P.right_shoulder.x),
-      y: j.right_shoulder.y + (rotatePoint(P.right_elbow, P.right_shoulder, rot.rightUpperArm).y - P.right_shoulder.y),
-    };
-    j.right_wrist = {
-      x: j.right_elbow.x + (rotatePoint(P.right_wrist, P.right_elbow, rot.rightForearm).x - P.right_elbow.x),
-      y: j.right_elbow.y + (rotatePoint(P.right_wrist, P.right_elbow, rot.rightForearm).y - P.right_elbow.y),
-    };
+    j.left_elbow = { x: j.left_shoulder.x + (rotatePoint(P.left_elbow, P.left_shoulder, rot.leftUpperArm).x - P.left_shoulder.x), y: j.left_shoulder.y + (rotatePoint(P.left_elbow, P.left_shoulder, rot.leftUpperArm).y - P.left_shoulder.y) };
+    j.left_wrist = { x: j.left_elbow.x + (rotatePoint(P.left_wrist, P.left_elbow, rot.leftForearm).x - P.left_elbow.x), y: j.left_elbow.y + (rotatePoint(P.left_wrist, P.left_elbow, rot.leftForearm).y - P.left_elbow.y) };
+    j.right_elbow = { x: j.right_shoulder.x + (rotatePoint(P.right_elbow, P.right_shoulder, rot.rightUpperArm).x - P.right_shoulder.x), y: j.right_shoulder.y + (rotatePoint(P.right_elbow, P.right_shoulder, rot.rightUpperArm).y - P.right_shoulder.y) };
+    j.right_wrist = { x: j.right_elbow.x + (rotatePoint(P.right_wrist, P.right_elbow, rot.rightForearm).x - P.right_elbow.x), y: j.right_elbow.y + (rotatePoint(P.right_wrist, P.right_elbow, rot.rightForearm).y - P.right_elbow.y) };
 
-    // Legs
-    j.left_knee = {
-      x: j.left_hip.x + (rotatePoint(P.left_knee, P.left_hip, rot.leftThigh).x - P.left_hip.x),
-      y: j.left_hip.y + (rotatePoint(P.left_knee, P.left_hip, rot.leftThigh).y - P.left_hip.y),
-    };
-    j.left_ankle = {
-      x: j.left_knee.x + (rotatePoint(P.left_ankle, P.left_knee, rot.leftCalf).x - P.left_knee.x),
-      y: j.left_knee.y + (rotatePoint(P.left_ankle, P.left_knee, rot.leftCalf).y - P.left_knee.y),
-    };
-    j.right_knee = {
-      x: j.right_hip.x + (rotatePoint(P.right_knee, P.right_hip, rot.rightThigh).x - P.right_hip.x),
-      y: j.right_hip.y + (rotatePoint(P.right_knee, P.right_hip, rot.rightThigh).y - P.right_hip.y),
-    };
-    j.right_ankle = {
-      x: j.right_knee.x + (rotatePoint(P.right_ankle, P.right_knee, rot.rightCalf).x - P.right_knee.x),
-      y: j.right_knee.y + (rotatePoint(P.right_ankle, P.right_knee, rot.rightCalf).y - P.right_knee.y),
-    };
-
-    j.head = rotatePoint(P.head, P.neck, rot.head);
-    // but neck moved with torso; adjust head relative to moved neck
-    j.head = {
-      x: j.neck.x + (rotatePoint(P.head, P.neck, rot.head).x - P.neck.x),
-      y: j.neck.y + (rotatePoint(P.head, P.neck, rot.head).y - P.neck.y),
-    };
-
+    j.left_knee = { x: j.left_hip.x + (rotatePoint(P.left_knee, P.left_hip, rot.leftThigh).x - P.left_hip.x), y: j.left_hip.y + (rotatePoint(P.left_knee, P.left_hip, rot.leftThigh).y - P.left_hip.y) };
+    j.left_ankle = { x: j.left_knee.x + (rotatePoint(P.left_ankle, P.left_knee, rot.leftCalf).x - P.left_knee.x), y: j.left_knee.y + (rotatePoint(P.left_ankle, P.left_knee, rot.leftCalf).y - P.left_knee.y) };
+    j.right_knee = { x: j.right_hip.x + (rotatePoint(P.right_knee, P.right_hip, rot.rightThigh).x - P.right_hip.x), y: j.right_hip.y + (rotatePoint(P.right_knee, P.right_hip, rot.rightThigh).y - P.right_hip.y) };
+    j.right_ankle = { x: j.right_knee.x + (rotatePoint(P.right_ankle, P.right_knee, rot.rightCalf).x - P.right_knee.x), y: j.right_knee.y + (rotatePoint(P.right_ankle, P.right_knee, rot.rightCalf).y - P.right_knee.y) };
     return j;
   }
 
   function transformByBone(v, boneName, rot, joints) {
-    // Transform point v by the bone's rotation around its pivot (using FK joint positions).
     switch (boneName) {
       case 'torso': return rotatePoint(v, P.hip_center, rot.torso);
       case 'head': {
-        // head follows neck movement + head rotation
         const moved = { x: v.x + (joints.neck.x - P.neck.x), y: v.y + (joints.neck.y - P.neck.y) };
         return rotatePoint(moved, joints.neck, rot.head - rot.torso);
       }
@@ -249,7 +229,6 @@ export function createMeshRig({ texture, pins, options = {} }) {
         return rotatePoint(moved, joints.left_shoulder, rot.leftUpperArm - rot.torso);
       }
       case 'leftForearm': {
-        // move by shoulder delta + upper arm rotation, then forearm rotation around moved elbow
         const afterUpper = rotatePoint({ x: v.x + (joints.left_shoulder.x - P.left_shoulder.x), y: v.y + (joints.left_shoulder.y - P.left_shoulder.y) }, joints.left_shoulder, rot.leftUpperArm - rot.torso);
         return rotatePoint(afterUpper, joints.left_elbow, rot.leftForearm - rot.leftUpperArm);
       }
@@ -287,8 +266,8 @@ export function createMeshRig({ texture, pins, options = {} }) {
     if (!angles) return;
     const rot = computeBoneWorldRotations(angles);
     const joints = computeJointPositions(rot);
-
     const data = pos.data;
+
     for (let i = 0; i < vertCount; i++) {
       const ox = original[i * 2];
       const oy = original[i * 2 + 1];
@@ -326,15 +305,14 @@ export function createMeshRig({ texture, pins, options = {} }) {
   }
 
   function destroy() {
-    try { root.destroy({ children: true }); } catch { /* ignore */ }
+    try { root.destroy({ children: true }); } catch {}
   }
 
-  // Apply neutral pose once.
   resetPose();
 
   return {
     container: root,
-    parts: {}, // compat
+    parts: {},
     applyPose,
     resetPose,
     setDebug,
