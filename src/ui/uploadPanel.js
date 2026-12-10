@@ -1,14 +1,42 @@
 /**
  * uploadPanel.js
- * UI wiring for the two-step upload flow: reference dance video + character photos.
+ * Wires the two-step upload flow: reference dance video + character photos.
  */
 
 export function initUploadPanel({ videoInput, photoInput, onVideoSelected, onPhotosSelected }) {
-  // TODO: wire file inputs and emit selected files.
+  const cleanups = [];
+
   if (videoInput) {
-    videoInput.addEventListener('change', () => onVideoSelected?.(videoInput.files?.[0] ?? null));
+    const handler = () => onVideoSelected?.(videoInput.files?.[0] ?? null);
+    videoInput.addEventListener('change', handler);
+    cleanups.push(() => videoInput.removeEventListener('change', handler));
   }
+
   if (photoInput) {
-    photoInput.addEventListener('change', () => onPhotosSelected?.([...(photoInput.files || [])]));
+    const handler = () => onPhotosSelected?.([...(photoInput.files || [])]);
+    photoInput.addEventListener('change', handler);
+    cleanups.push(() => photoInput.removeEventListener('change', handler));
   }
+
+  return {
+    destroy() { for (const fn of cleanups) fn(); },
+  };
+}
+
+export function wireDropZone(element, onFile) {
+  if (!element) return () => {};
+  const prevent = (e) => { e.preventDefault(); e.stopPropagation(); };
+  const drop = (e) => {
+    prevent(e);
+    const file = e.dataTransfer?.files?.[0];
+    if (file) onFile?.(file);
+  };
+  element.addEventListener('dragenter', prevent);
+  element.addEventListener('dragover', prevent);
+  element.addEventListener('drop', drop);
+  return () => {
+    element.removeEventListener('dragenter', prevent);
+    element.removeEventListener('dragover', prevent);
+    element.removeEventListener('drop', drop);
+  };
 }

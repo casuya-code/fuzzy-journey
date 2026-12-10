@@ -11,6 +11,7 @@ import { exportVideo, downloadBlob } from './export/videoExporter.js';
 import { extractAudioFromVideo, audioBufferToStream } from './export/audioExtractor.js';
 import { initTimelineControls } from './ui/timelineControls.js';
 import { openExportModal } from './ui/exportModal.js';
+import { initUploadPanel } from './ui/uploadPanel.js';
 import { Texture, Sprite } from 'pixi.js';
 
 // --- Extraction UI ---
@@ -984,12 +985,22 @@ function handlePause() {
 }
 
 // --- Wire events ---
-videoInput.addEventListener('change', (e) => {
-  const file = e.target.files?.[0] || null;
-  handleVideoSelected(file).catch((err) => {
-    console.error(err);
-    setStatus(`Could not load video: ${err?.message || err}`, 'error');
-  });
+initUploadPanel({
+  videoInput,
+  photoInput,
+  onVideoSelected: (file) => {
+    handleVideoSelected(file).catch((err) => {
+      console.error(err);
+      setStatus(`Could not load video: ${err?.message || err}`, 'error');
+    });
+  },
+  onPhotosSelected: (files) => {
+    const file = files?.[0] || null;
+    handlePhotoSelected(file).catch((err) => {
+      console.error(err);
+      setPinnerStatus(`Could not load photo: ${err?.message || err}`, 'error');
+    });
+  },
 });
 
 extractBtn.addEventListener('click', () => { handleExtract(); });
@@ -1042,13 +1053,7 @@ frameScrub.addEventListener('input', (e) => {
 videoEl.addEventListener('loadedmetadata', syncOverlaySize);
 videoEl.addEventListener('resize', syncOverlaySize);
 
-photoInput.addEventListener('change', (e) => {
-  const file = e.target.files?.[0] || null;
-  handlePhotoSelected(file).catch((err) => {
-    console.error(err);
-    setPinnerStatus(`Could not load photo: ${err?.message || err}`, 'error');
-  });
-});
+// photo input wired via initUploadPanel()
 
 autoPinBtn.addEventListener('click', () => { handleAutoPin(); });
 resetPinsBtn.addEventListener('click', () => {
