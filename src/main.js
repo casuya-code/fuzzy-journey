@@ -9,7 +9,7 @@ import { createWatermarkOverlay } from './stage/watermarkOverlay.js';
 import { exportVideo, downloadBlob } from './export/videoExporter.js';
 import { initTimelineControls } from './ui/timelineControls.js';
 import { openExportModal } from './ui/exportModal.js';
-import { Texture } from 'pixi.js';
+import { Texture, Sprite } from 'pixi.js';
 
 // --- Extraction UI ---
 const videoInput = document.getElementById('video-input');
@@ -50,6 +50,7 @@ const exportBtn = document.getElementById('export-btn');
 const dancerScaleInput = document.getElementById('dancer-scale');
 const flipDancerBtn = document.getElementById('flip-dancer-btn');
 const bgColorInput = document.getElementById('bg-color');
+const bgImageInput = document.getElementById('bg-image-input');
 const aspectSelect = document.getElementById('aspect-select');
 const speedSelect = document.getElementById('speed-select');
 const stageStatus = document.getElementById('stage-status');
@@ -70,6 +71,7 @@ let rig = null; // last built rig (also in rigs[])
 let rigs = [];
 let selectedRig = null;
 let watermark = null;
+let bgSprite = null;
 let playbackRaf = null;
 let playbackStart = 0;
 let playbackOffset = 0;
@@ -1009,6 +1011,33 @@ dancerScaleInput.addEventListener('input', () => {
 bgColorInput.addEventListener('input', async () => {
   const s = await ensureStage();
   s.setBackground(bgColorInput.value);
+});
+
+bgImageInput.addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const s = await ensureStage();
+  const url = URL.createObjectURL(file);
+  try {
+    const texture = await Texture.from(url);
+    if (bgSprite) {
+      try { s.world.removeChild(bgSprite); bgSprite.destroy(); } catch {}
+      bgSprite = null;
+    }
+    bgSprite = new Sprite(texture);
+    bgSprite.label = 'bg-image';
+    // Fit to stage.
+    const ss = s.size;
+    const scale = Math.max(ss.w / texture.width, ss.h / texture.height);
+    bgSprite.scale.set(scale);
+    bgSprite.x = (ss.w - texture.width * scale) / 2;
+    bgSprite.y = (ss.h - texture.height * scale) / 2;
+    // Insert above background layer (index 1).
+    s.world.addChildAt(bgSprite, 1);
+    setStageStatus('Background image applied.', 'ready');
+  } finally {
+    // keep url? texture may need it; revoke later is safer but can break. leave it.
+  }
 });
 exportBtn.addEventListener('click', () => { handleExport(); });
 playBtn.addEventListener('click', handlePlay);
