@@ -12,6 +12,7 @@ import { extractAudioFromVideo, audioBufferToStream } from './export/audioExtrac
 import { initTimelineControls } from './ui/timelineControls.js';
 import { openExportModal } from './ui/exportModal.js';
 import { initUploadPanel, wireDropZone } from './ui/uploadPanel.js';
+import { saveProjectToServer, loadProjectFromServer, transcodeExportToMp4 } from './services/backend.js';
 import { Texture, Sprite } from 'pixi.js';
 
 // --- Extraction UI ---
@@ -30,6 +31,8 @@ const importMotionBtn = document.getElementById('import-motion-btn');
 const motionImportInput = document.getElementById('motion-import-input');
 const saveProjectBtn = document.getElementById('save-project-btn');
 const loadProjectBtn = document.getElementById('load-project-btn');
+const saveServerBtn = document.getElementById('save-server-btn');
+const loadServerBtn = document.getElementById('load-server-btn');
 const resetProjectBtn = document.getElementById('reset-project-btn');
 const projectImportInput = document.getElementById('project-import-input');
 const mirrorMotionToggle = document.getElementById('mirror-motion');
@@ -393,8 +396,8 @@ function handleDownload() {
   URL.revokeObjectURL(url);
 }
 
-function handleSaveProject() {
-  const project = {
+function buildProjectPayload() {
+  return {
     version: 1,
     type: 'dance-motion-project',
     savedAt: new Date().toISOString(),
@@ -404,9 +407,24 @@ function handleSaveProject() {
     aspect: aspectSelect?.value || '9:16',
     pins: pinner?.getPins?.() || null,
   };
+}
+
+function handleSaveProject() {
+  const project = buildProjectPayload();
   const blob = new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' });
   downloadBlob(blob, 'dance-project.json');
   setStatus('Project saved (motion + settings + pins).', 'ready');
+}
+
+async function handleSaveProjectToServer() {
+  try {
+    setStatus('Saving project to server...', 'loading');
+    const result = await saveProjectToServer(buildProjectPayload(), 'project.json');
+    setStatus(`Saved to server: ${result.name}`, 'ready');
+  } catch (err) {
+    console.error(err);
+    setStatus(`Server save failed: ${err?.message || err}. Is the backend running?`, 'error');
+  }
 }
 
 function handleResetProject() {
@@ -432,38 +450,54 @@ function handleResetProject() {
   updatePlayControls();
 }
 
+async function applyProjectData(data) {
+  if (data?.type !== 'dance-motion-project') throw new Error('Not a project file.');
+  if (data.motion) {
+    const motionFile = new File([JSON.stringify(data.motion)], 'project.motion.json', { type: 'application/json' });
+    await handleImportMotion(motionFile);
+  }
+  if (data.trimRange) {
+    trimRange = data.trimRange;
+    timeline?.setRange(trimRange);
+  }
+  if (typeof data.mirrorMotion === 'boolean') {
+    mirrorMotion = data.mirrorMotion;
+    if (mirrorMotionToggle) mirrorMotionToggle.checked = mirrorMotion;
+  }
+  if (data.aspect && aspectSelect) {
+    aspectSelect.value = data.aspect;
+    const s = await ensureStage();
+    s.setAspect(data.aspect);
+    if (watermark) watermark.layout(s.size.w, s.size.h);
+    fitBackgroundImage();
+    layoutRigsOnStage();
+  }
+  if (data.pins && pinner) {
+    pinner.setPins(data.pins);
+  }
+}
+
 async function handleLoadProject(file) {
   if (!file) return;
   try {
     const data = JSON.parse(await file.text());
-    if (data?.type !== 'dance-motion-project') throw new Error('Not a project file.');
-    if (data.motion) {
-      const motionFile = new File([JSON.stringify(data.motion)], 'project.motion.json', { type: 'application/json' });
-      await handleImportMotion(motionFile);
-    }
-    if (data.trimRange) {
-      trimRange = data.trimRange;
-      timeline?.setRange(trimRange);
-    }
-    if (typeof data.mirrorMotion === 'boolean') {
-      mirrorMotion = data.mirrorMotion;
-      if (mirrorMotionToggle) mirrorMotionToggle.checked = mirrorMotion;
-    }
-    if (data.aspect && aspectSelect) {
-      aspectSelect.value = data.aspect;
-      const s = await ensureStage();
-      s.setAspect(data.aspect);
-      if (watermark) watermark.layout(s.size.w, s.size.h);
-      fitBackgroundImage();
-      layoutRigsOnStage();
-    }
-    if (data.pins && pinner) {
-      pinner.setPins(data.pins);
-    }
+    await applyProjectData(data);
     setStatus('Project loaded.', 'ready');
   } catch (err) {
     console.error(err);
     setStatus(`Project load failed: ${err?.message || err}`, 'error');
+  }
+}
+
+async function handleLoadProjectFromServer() {
+  try {
+    setStatus('Loading project from server...', 'loading');
+    const data = await loadProjectFromServer('project.json');
+    await applyProjectData(data);
+    setStatus('Project loaded from server.', 'ready');
+  } catch (err) {
+    console.error(err);
+    setStatus(`Server load failed: ${err?.message || err}. Is the backend running?`, 'error');
   }
 }
 
@@ -873,8 +907,22 @@ async function runExport({ preset, range }) {
     const result = await recordPromise;
     const name = (selectedFile?.name || 'dance-motion').replace(/\.[^.]+$/, '');
     const presetTag = preset?.id ? `-${preset.id}` : '';
-    downloadBlob(result.blob, `${name}${presetTag}.${result.extension}`);
-    setStageStatus(`Exported ${(result.blob.size / (1024*1024)).toFixed(2)} MB (${result.extension}, ${preset?.label || 'custom'}).`, 'ready');
+    let outBlob = result.blob;
+    let ext = result.extension;
+    let note = '';
+    // Optional backend ffmpeg transcode for better MP4 compatibility.
+    if (ext !== 'mp4') {
+      try {
+        setStageStatus('Transcoding export to MP4 on backend...', 'loading');
+        outBlob = await transcodeExportToMp4(result.blob);
+        ext = 'mp4';
+        note = ' (transcoded via backend ffmpeg)';
+      } catch {
+        // Keep original recording.
+      }
+    }
+    downloadBlob(outBlob, `${name}${presetTag}.${ext}`);
+    setStageStatus(`Exported ${(outBlob.size / (1024*1024)).toFixed(2)} MB (${ext}, ${preset?.label || 'custom'})${note}.`, 'ready');
   } catch (err) {
     console.error(err);
     setStageStatus(`Export failed: ${err?.message || err}`, 'error');
@@ -1050,6 +1098,8 @@ projectImportInput.addEventListener('change', (e) => {
   handleLoadProject(file);
   projectImportInput.value = '';
 });
+saveServerBtn.addEventListener('click', () => { handleSaveProjectToServer(); });
+loadServerBtn.addEventListener('click', () => { handleLoadProjectFromServer(); });
 resetProjectBtn.addEventListener('click', handleResetProject);
 mirrorMotionToggle.addEventListener('change', () => {
   mirrorMotion = !!mirrorMotionToggle.checked;

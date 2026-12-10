@@ -9,11 +9,19 @@ Browser-based 2D dance motion studio (Vite + vanilla JS + MediaPipe + PixiJS). R
 - **Stage preview:** mesh-warp character rig on a PixiJS stage, multi-dancer support, drag/select/scale/flip/remove dancers, background color/image, aspect presets (9:16 / 16:9 / 1:1).
 - **Export:** trim loop, export preset modal (TikTok/Reels/Shorts/YouTube), record stage to WebM/MP4 (browser-dependent) with best-effort decoded-audio muxing, and save a single PNG frame.
 
-## Run locally
+## Run locally (frontend)
 ```bash
 npm install
 npm run dev
 ```
+
+## Run backend (optional project save/load API)
+```bash
+cd server
+npm install
+npm run dev
+```
+Frontend expects the backend at `http://localhost:8787` by default (set `VITE_API_BASE` to override).
 
 ## Build
 ```bash

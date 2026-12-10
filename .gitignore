@@ -17,3 +17,7 @@ dist-ssr
 # Env
 .env
 .env.*
+
+# Server data
+server/data/
+server/node_modules/
