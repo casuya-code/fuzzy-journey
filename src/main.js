@@ -23,6 +23,9 @@ const progressLabel = document.getElementById('extract-progress-label');
 const frameScrub = document.getElementById('frame-scrub');
 const anglesReadout = document.getElementById('angles-readout');
 const downloadBtn = document.getElementById('download-btn');
+const importMotionBtn = document.getElementById('import-motion-btn');
+const motionImportInput = document.getElementById('motion-import-input');
+const mirrorMotionToggle = document.getElementById('mirror-motion');
 const engineStatus = document.getElementById('engine-status');
 const statFrames = document.getElementById('stat-frames');
 const statFps = document.getElementById('stat-fps');
@@ -69,6 +72,53 @@ let isPlaying = false;
 let isExporting = false;
 let timeline = null;
 let trimRange = { start: 0, end: 0 };
+let mirrorMotion = false;
+
+function mirrorAngleDeg(a) {
+  if (a == null) return a;
+  // Horizontal mirror in screen coords: atan2(y, -x) = 180 - angle
+  let v = 180 - a;
+  while (v > 180) v -= 360;
+  while (v < -180) v += 360;
+  return Math.round(v * 100) / 100;
+}
+
+function mirrorAngles(angles) {
+  if (!angles) return angles;
+  const out = JSON.parse(JSON.stringify(angles));
+  // Swap sides
+  const la = out.leftArm; out.leftArm = out.rightArm; out.rightArm = la;
+  const ll = out.leftLeg; out.leftLeg = out.rightLeg; out.rightLeg = ll;
+  // Mirror directional angles
+  if (out.torso) {
+    out.torso.tilt = out.torso.tilt == null ? null : -out.torso.tilt;
+    out.torso.angle = mirrorAngleDeg(out.torso.angle);
+    out.torso.shoulderRoll = out.torso.shoulderRoll == null ? null : -out.torso.shoulderRoll;
+    out.torso.hipRoll = out.torso.hipRoll == null ? null : -out.torso.hipRoll;
+  }
+  if (out.head) {
+    out.head.tilt = out.head.tilt == null ? null : -out.head.tilt;
+    out.head.angle = mirrorAngleDeg(out.head.angle);
+  }
+  for (const key of ['leftArm', 'rightArm']) {
+    if (!out[key]) continue;
+    out[key].upperAngle = mirrorAngleDeg(out[key].upperAngle);
+    out[key].forearmAngle = mirrorAngleDeg(out[key].forearmAngle);
+    out[key].upperRelToTorso = out[key].upperRelToTorso == null ? null : -out[key].upperRelToTorso;
+  }
+  for (const key of ['leftLeg', 'rightLeg']) {
+    if (!out[key]) continue;
+    out[key].thighAngle = mirrorAngleDeg(out[key].thighAngle);
+    out[key].calfAngle = mirrorAngleDeg(out[key].calfAngle);
+    out[key].thighRelToTorso = out[key].thighRelToTorso == null ? null : -out[key].thighRelToTorso;
+  }
+  return out;
+}
+
+function getFrameAngles(frame) {
+  const base = computePoseAngles(frame?.landmarks || []);
+  return mirrorMotion ? mirrorAngles(base) : base;
+}
 
 function setStatus(message, tone = 'info') {
   statusEl.textContent = message;
@@ -173,7 +223,7 @@ function showFrame(index) {
   frameScrub.value = String(i);
   drawPoseFrame(frame);
 
-  const angles = computePoseAngles(frame.landmarks || []);
+  const angles = getFrameAngles(frame);
   anglesReadout.textContent = JSON.stringify(
     {
       frame: i,
@@ -322,6 +372,72 @@ function handleDownload() {
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+}
+
+async function handleImportMotion(file) {
+  if (!file) return;
+  try {
+    stopPlayback();
+    const text = await file.text();
+    const data = JSON.parse(text);
+    const frames = Array.isArray(data?.frames) ? data.frames : null;
+    if (!frames || frames.length === 0) {
+      throw new Error('Invalid motion JSON: missing frames[].');
+    }
+
+    // Normalize frames (support both extraction and motion record shapes).
+    const normalized = frames.map((f, i) => ({
+      index: i,
+      t: Number(f.t) || 0,
+      landmarks: Array.isArray(f.landmarks) ? f.landmarks.map((p) => ({
+        x: p.x, y: p.y, z: p.z ?? 0,
+        visibility: p.visibility ?? p.v ?? 1,
+      })) : [],
+      worldLandmarks: Array.isArray(f.worldLandmarks) ? f.worldLandmarks : [],
+    }));
+
+    const duration = Number(data?.meta?.duration) || normalized[normalized.length - 1]?.t || 0;
+    const fps = Number(data?.meta?.fps) || 30;
+    extraction = {
+      version: 1,
+      type: 'pose-extraction',
+      meta: {
+        duration,
+        fps,
+        frameCount: normalized.length,
+        width: Number(data?.meta?.width) || 0,
+        height: Number(data?.meta?.height) || 0,
+        smoothed: true,
+        source: file.name,
+      },
+      frames: normalized,
+    };
+    motionRecord = data?.type === 'dance-motion-record' ? data : buildMotionRecord({
+      frames: normalized,
+      fps,
+      duration,
+      width: extraction.meta.width,
+      height: extraction.meta.height,
+      includeLandmarks: true,
+    });
+
+    statFrames.textContent = String(extraction.meta.frameCount);
+    statFps.textContent = String(extraction.meta.fps);
+    statDuration.textContent = `${duration.toFixed(2)}s`;
+    frameScrub.max = String(Math.max(0, normalized.length - 1));
+    frameScrub.disabled = normalized.length === 0;
+    downloadBtn.disabled = normalized.length === 0;
+    trimRange = { start: 0, end: duration };
+    timeline?.setDuration(duration);
+    timeline?.setRange(trimRange);
+    playbackOffset = 0;
+    showFrame(0);
+    setStatus(`Imported motion: ${file.name} (${normalized.length} frames).`, 'ready');
+    updatePlayControls();
+  } catch (err) {
+    console.error(err);
+    setStatus(`Motion import failed: ${err?.message || err}`, 'error');
+  }
 }
 
 // --- Character rigging ---
@@ -510,7 +626,7 @@ async function buildRigFromCurrentPhoto({ replace = false } = {}) {
     const idx = Number(frameScrub.value) || 0;
     const frame = extraction.frames[idx];
     if (frame) {
-      const angles = computePoseAngles(frame.landmarks || []);
+      const angles = getFrameAngles(frame);
       for (const r of rigs) r.applyPose(angles);
     }
   }
@@ -620,7 +736,7 @@ async function runExport({ preset, range }) {
         const idx = Math.min(extraction.frames.length - 1, Math.max(0, Math.round(tSec * fps)));
         const frame = extraction.frames[idx];
         if (frame) {
-          const angles = computePoseAngles(frame.landmarks || []);
+          const angles = getFrameAngles(frame);
           for (const r of rigs) r.applyPose(angles);
         }
         if (elapsed >= durationMs) return resolve();
@@ -725,7 +841,7 @@ function playbackTick() {
   const idx = Math.min(extraction.frames.length - 1, Math.max(0, Math.round((tMs / 1000) * fps)));
   const frame = extraction.frames[idx];
   if (frame) {
-    const angles = computePoseAngles(frame.landmarks || []);
+    const angles = getFrameAngles(frame);
     for (const r of rigs) r.applyPose(angles);
     frameScrub.value = String(idx);
     drawPoseFrame(frame);
@@ -773,6 +889,30 @@ videoInput.addEventListener('change', (e) => {
 extractBtn.addEventListener('click', () => { handleExtract(); });
 stopBtn.addEventListener('click', handleStop);
 downloadBtn.addEventListener('click', handleDownload);
+importMotionBtn.addEventListener('click', () => motionImportInput.click());
+motionImportInput.addEventListener('change', (e) => {
+  const file = e.target.files?.[0] || null;
+  handleImportMotion(file);
+  motionImportInput.value = '';
+});
+mirrorMotionToggle.addEventListener('change', () => {
+  mirrorMotion = !!mirrorMotionToggle.checked;
+  // Refresh current frame/rig pose.
+  if (extraction?.frames?.length) {
+    const idx = Number(frameScrub.value) || 0;
+    showFrame(idx);
+  }
+});
+
+window.addEventListener('keydown', (e) => {
+  const tag = (e.target?.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
+  if (e.code === 'Space') {
+    e.preventDefault();
+    if (isPlaying) handlePause();
+    else handlePlay();
+  }
+});
 
 frameScrub.addEventListener('input', (e) => {
   const idx = Number(e.target.value);
