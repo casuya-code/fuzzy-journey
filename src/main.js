@@ -41,6 +41,7 @@ const pinnerHost = document.getElementById('joint-pinner-host');
 const playBtn = document.getElementById('play-btn');
 const pauseBtn = document.getElementById('pause-btn');
 const clearStageBtn = document.getElementById('clear-stage-btn');
+const resetLayoutBtn = document.getElementById('reset-layout-btn');
 const exportBtn = document.getElementById('export-btn');
 const aspectSelect = document.getElementById('aspect-select');
 const speedSelect = document.getElementById('speed-select');
@@ -373,11 +374,22 @@ async function ensureStage() {
       y: ((e.clientY - rect.top) / rect.height) * stage.size.h,
     };
   };
+  const pickRig = (p) => {
+    let best = null;
+    let bestDist = Infinity;
+    for (const r of rigs) {
+      const b = r.container.getBounds();
+      const cx = b.x + b.width / 2;
+      const cy = b.y + b.height / 2;
+      const d = Math.hypot(p.x - cx, p.y - cy);
+      if (d < bestDist) { bestDist = d; best = r; }
+    }
+    return best;
+  };
   canvas.addEventListener('pointerdown', (e) => {
     if (!rigs.length) return;
     const p = toWorld(e);
-    // Pick the last rig (topmost added) for simplicity.
-    const target = rigs[rigs.length - 1];
+    const target = pickRig(p) || rigs[rigs.length - 1];
     dragging = { target, offsetX: p.x - target.container.x, offsetY: p.y - target.container.y, id: e.pointerId };
     canvas.setPointerCapture?.(e.pointerId);
   });
@@ -676,6 +688,7 @@ function updatePlayControls() {
   playBtn.disabled = !(hasMotion && hasRig) || isPlaying || isExporting;
   pauseBtn.disabled = !isPlaying || isExporting;
   clearStageBtn.disabled = rigs.length === 0 || isExporting;
+  resetLayoutBtn.disabled = rigs.length === 0 || isExporting;
   exportBtn.disabled = !(hasMotion && hasRig) || isExporting;
 }
 
@@ -796,6 +809,7 @@ removeBgBtn.addEventListener('click', () => { handleRemoveBackground(); });
 buildRigBtn.addEventListener('click', () => { handleBuildRig(); });
 addDancerBtn.addEventListener('click', () => { handleAddDancer(); });
 clearStageBtn.addEventListener('click', handleClearStage);
+resetLayoutBtn.addEventListener('click', () => { layoutRigsOnStage(); setStageStatus('Stage layout reset.', 'info'); });
 exportBtn.addEventListener('click', () => { handleExport(); });
 playBtn.addEventListener('click', handlePlay);
 pauseBtn.addEventListener('click', handlePause);
