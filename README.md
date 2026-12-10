@@ -20,6 +20,9 @@ npm run dev
 npm run build
 ```
 
+## Deploy
+A GitHub Actions workflow (`.github/workflows/deploy.yml`) deploys the `dist/` build to GitHub Pages on pushes to `main`. Enable Pages in the repo settings (Source: GitHub Actions) after the first push.
+
 ## Notes
 - Pose/segmentation models load from CDN on first use; processing happens in-browser.
 - Export audio muxing is best-effort (depends on browser `captureStream`/`MediaRecorder` support).
