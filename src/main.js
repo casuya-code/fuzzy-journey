@@ -1,5 +1,5 @@
 import './style.css';
-import { extractPoseFromVideo, loadPoseModel, computePoseAngles, buildMotionRecord } from './engine/index.js';
+import { extractPoseFromVideo, loadPoseModel, computePoseAngles, buildMotionRecord, interpolateMotionFrames } from './engine/index.js';
 import { createJointPinner } from './character/jointPinner.js';
 import { createMeshRig } from './character/meshRig.js';
 import { removeBackground } from './character/bgRemover.js';
@@ -76,6 +76,7 @@ let selectedFile = null;
 let extraction = null;
 let motionRecord = null;
 let extractionCrop = null;
+let motionAngles = []; // per-frame interpolated angles
 let landmarker = null;
 let abortController = null;
 let currentVideoObjectUrl = null;
@@ -142,8 +143,10 @@ function mirrorAngles(angles) {
   return out;
 }
 
-function getFrameAngles(frame) {
-  const base = computePoseAngles(frame?.landmarks || []);
+function getFrameAngles(frame, index = null) {
+  let base = null;
+  if (index != null && motionAngles[index]) base = motionAngles[index];
+  if (!base) base = computePoseAngles(frame?.landmarks || []);
   return mirrorMotion ? mirrorAngles(base) : base;
 }
 
@@ -295,7 +298,7 @@ function showFrame(index) {
   frameScrub.value = String(i);
   drawPoseFrame(frame);
 
-  const angles = getFrameAngles(frame);
+  const angles = getFrameAngles(frame, i);
   anglesReadout.textContent = JSON.stringify(
     {
       frame: i,
@@ -385,6 +388,10 @@ async function handleExtract() {
     });
 
     extraction = result;
+    motionAngles = interpolateMotionFrames(
+      result.frames.map((f) => ({ t: f.t, landmarks: f.landmarks, angles: computePoseAngles(f.landmarks || []) }))
+    ).map((f) => f.angles);
+
     motionRecord = buildMotionRecord({
       frames: result.frames,
       fps: result.meta.fps,
@@ -393,6 +400,8 @@ async function handleExtract() {
       height: result.meta.height,
       includeLandmarks: true,
     });
+    // Also store interpolated angles in record for export/use.
+    motionRecord.frames = motionRecord.frames.map((f, i) => ({ ...f, angles: motionAngles[i] || f.angles }));
 
     statFrames.textContent = String(result.meta.frameCount);
     statFps.textContent = String(result.meta.fps);
@@ -592,6 +601,9 @@ async function handleImportMotion(file) {
       },
       frames: normalized,
     };
+    const baseAngles = normalized.map((f, i) => frames[i]?.angles || computePoseAngles(f.landmarks || []));
+    motionAngles = interpolateMotionFrames(normalized.map((f, i) => ({ t: f.t, angles: baseAngles[i] }))).map((f) => f.angles);
+
     motionRecord = data?.type === 'dance-motion-record' ? data : buildMotionRecord({
       frames: normalized,
       fps,
@@ -600,6 +612,7 @@ async function handleImportMotion(file) {
       height: extraction.meta.height,
       includeLandmarks: true,
     });
+    motionRecord.frames = (motionRecord.frames || []).map((f, i) => ({ ...f, angles: motionAngles[i] || f.angles || null }));
 
     statFrames.textContent = String(extraction.meta.frameCount);
     statFps.textContent = String(extraction.meta.fps);
@@ -825,7 +838,7 @@ async function buildRigFromCurrentPhoto({ replace = false } = {}) {
     const idx = Number(frameScrub.value) || 0;
     const frame = extraction.frames[idx];
     if (frame) {
-      const angles = getFrameAngles(frame);
+      const angles = getFrameAngles(frame, idx);
       for (const r of rigs) r.applyPose(angles);
     }
   }
@@ -952,7 +965,7 @@ async function runExport({ preset, range }) {
         const idx = Math.min(extraction.frames.length - 1, Math.max(0, Math.round(tSec * fps)));
         const frame = extraction.frames[idx];
         if (frame) {
-          const angles = getFrameAngles(frame);
+          const angles = getFrameAngles(frame, idx);
           for (const r of rigs) r.applyPose(angles);
         }
         if (elapsed >= durationMs) return resolve();
@@ -1077,7 +1090,7 @@ function playbackTick() {
   const idx = Math.min(extraction.frames.length - 1, Math.max(0, Math.round((tMs / 1000) * fps)));
   const frame = extraction.frames[idx];
   if (frame) {
-    const angles = getFrameAngles(frame);
+    const angles = getFrameAngles(frame, idx);
     for (const r of rigs) r.applyPose(angles);
     frameScrub.value = String(idx);
     drawPoseFrame(frame);

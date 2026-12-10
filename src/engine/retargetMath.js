@@ -349,6 +349,105 @@ export function computePoseAnglesForFrames(frames, opts = {}) {
   }));
 }
 
+function isFiniteNumber(v) { return typeof v === 'number' && Number.isFinite(v); }
+
+function deepLerpAngles(a, b, t) {
+  if (isFiniteNumber(a) && isFiniteNumber(b)) return lerp(a, b, t);
+  if (a && typeof a === 'object' && b && typeof b === 'object' && !Array.isArray(a) && !Array.isArray(b)) {
+    const out = { ...a, ...b };
+    const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+    for (const k of keys) out[k] = deepLerpAngles(a[k], b[k], t);
+    return out;
+  }
+  if (isFiniteNumber(a)) return a;
+  if (isFiniteNumber(b)) return b;
+  return a ?? b ?? null;
+}
+
+function fillNullAnglesFromPrevious(prev, next) {
+  if (!prev) return next;
+  if (!next) return prev;
+  if (isFiniteNumber(prev) && !isFiniteNumber(next)) return prev;
+  if (isFiniteNumber(next)) return next;
+  if (prev && typeof prev === 'object' && next && typeof next === 'object' && !Array.isArray(prev) && !Array.isArray(next)) {
+    const out = { ...next };
+    const keys = new Set([...Object.keys(prev), ...Object.keys(next)]);
+    for (const k of keys) out[k] = fillNullAnglesFromPrevious(prev[k], next[k]);
+    return out;
+  }
+  return next ?? prev;
+}
+
+/**
+ * Interpolate missing/low-confidence angle frames and fill null limb values.
+ * @param {Array<{t:number, angles:object, landmarks?:any}>} frames
+ * @returns {Array<{t:number, angles:object, landmarks?:any}>}
+ */
+export function interpolateMotionFrames(frames) {
+  if (!Array.isArray(frames) || frames.length === 0) return [];
+
+  const out = frames.map((f) => ({ ...f, angles: f.angles ? structuredCloneSafe(f.angles) : null }));
+  const isUsable = (f) => f && f.angles && !f.angles.lowConfidence;
+
+  // First pass: interpolate whole-frame gaps.
+  for (let i = 0; i < out.length; i++) {
+    if (isUsable(out[i])) continue;
+    let prev = i - 1;
+    while (prev >= 0 && !isUsable(out[prev])) prev--;
+    let next = i + 1;
+    while (next < out.length && !isUsable(out[next])) next++;
+
+    if (prev >= 0 && next < out.length) {
+      const t0 = out[prev].t ?? prev;
+      const t1 = out[next].t ?? next;
+      const t = out[i].t ?? i;
+      const span = (t1 - t0) || 1;
+      const alpha = clamp01((t - t0) / span);
+      out[i].angles = deepLerpAngles(out[prev].angles, out[next].angles, alpha);
+      if (out[i].angles && typeof out[i].angles === 'object') {
+        out[i].angles.lowConfidence = false;
+        out[i].angles.interpolated = true;
+      }
+    } else if (prev >= 0) {
+      out[i].angles = structuredCloneSafe(out[prev].angles);
+    } else if (next < out.length) {
+      out[i].angles = structuredCloneSafe(out[next].angles);
+    }
+  }
+
+  // Second pass: fill per-limb nulls from previous valid values.
+  let prevAngles = null;
+  for (let i = 0; i < out.length; i++) {
+    if (!out[i].angles) {
+      out[i].angles = prevAngles ? structuredCloneSafe(prevAngles) : null;
+      continue;
+    }
+    out[i].angles = fillNullAnglesFromPrevious(prevAngles, out[i].angles);
+    prevAngles = out[i].angles;
+  }
+
+  // Forward fill if start was null.
+  let nextAngles = null;
+  for (let i = out.length - 1; i >= 0; i--) {
+    if (out[i].angles) {
+      out[i].angles = fillNullAnglesFromPrevious(out[i].angles, nextAngles);
+      nextAngles = out[i].angles;
+    } else if (nextAngles) {
+      out[i].angles = structuredCloneSafe(nextAngles);
+    }
+  }
+
+  return out;
+}
+
+function structuredCloneSafe(v) {
+  if (v == null) return v;
+  if (typeof structuredClone === 'function') return structuredClone(v);
+  return JSON.parse(JSON.stringify(v));
+}
+
+function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+
 /**
  * Build a compact, serializable motion record from extracted frames.
  * Includes both raw landmarks (optional) and retargeted angles.
