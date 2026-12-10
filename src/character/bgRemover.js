@@ -1,0 +1,125 @@
+/**
+ * bgRemover.js
+ *
+ * Removes background from a character photo using MediaPipe Image Segmenter.
+ * Runs locally in the browser.
+ */
+
+import { ImageSegmenter, FilesetResolver } from '@mediapipe/tasks-vision';
+
+const DEFAULT_WASM_ROOT =
+  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm';
+
+// Selfie segmenter model (small, good for person photos).
+const DEFAULT_SEGMENTER_MODEL =
+  'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite';
+
+let segmenterPromise = null;
+
+export async function loadImageSegmenter(opts = {}) {
+  const {
+    wasmRoot = DEFAULT_WASM_ROOT,
+    modelAssetPath = DEFAULT_SEGMENTER_MODEL,
+  } = opts;
+
+  if (!segmenterPromise) {
+    segmenterPromise = (async () => {
+      const vision = await FilesetResolver.forVisionTasks(wasmRoot);
+      return await ImageSegmenter.createFromOptions(vision, {
+        baseOptions: { modelAssetPath, delegate: 'GPU' },
+        runningMode: 'IMAGE',
+        outputCategoryMask: true,
+        outputConfidenceMasks: false,
+      });
+    })().catch((err) => {
+      segmenterPromise = null;
+      throw err;
+    });
+  }
+
+  return segmenterPromise;
+}
+
+function loadImage(source) {
+  return new Promise((resolve, reject) => {
+    if (source instanceof HTMLImageElement) {
+      if (source.complete && source.naturalWidth) return resolve(source);
+      source.addEventListener('load', () => resolve(source), { once: true });
+      source.addEventListener('error', () => reject(new Error('Image failed to load')), { once: true });
+      return;
+    }
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Image failed to load'));
+    if (source instanceof Blob) img.src = URL.createObjectURL(source);
+    else if (typeof source === 'string') img.src = source;
+    else reject(new Error('Unsupported image source'));
+  });
+}
+
+/**
+ * Remove background from an image source.
+ * @param {HTMLImageElement|HTMLCanvasElement|Blob|string} source
+ * @param {object} [opts]
+ * @param {(msg:string)=>void} [opts.onProgress]
+ * @returns {Promise<{blob: Blob, canvas: HTMLCanvasElement, objectUrl: string}>}
+ */
+export async function removeBackground(source, opts = {}) {
+  const onProgress = opts.onProgress || (() => {});
+  onProgress('Loading segmentation model...');
+  const segmenter = await loadImageSegmenter(opts);
+
+  onProgress('Preparing image...');
+  const image = source instanceof HTMLCanvasElement ? source : await loadImage(source);
+  const w = image.naturalWidth || image.width;
+  const h = image.naturalHeight || image.height;
+  if (!w || !h) throw new Error('Image has no dimensions');
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(image, 0, 0, w, h);
+
+  onProgress('Segmenting person...');
+  const result = segmenter.segment(image);
+  const mask = result.categoryMask;
+  if (!mask) {
+    // No mask; return original.
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    return { blob, canvas, objectUrl: URL.createObjectURL(blob) };
+  }
+
+  try {
+    const maskData = mask.getAsUint8Array();
+    const imageData = ctx.getImageData(0, 0, w, h);
+    const pixels = imageData.data;
+    const maskW = mask.width;
+    const maskH = mask.height;
+
+    // Category mask: for selfie segmenter, 0 is background, >0 is person (category).
+    // We need to map mask coords to image coords.
+    for (let y = 0; y < h; y++) {
+      const my = Math.min(maskH - 1, Math.floor((y / h) * maskH));
+      for (let x = 0; x < w; x++) {
+        const mx = Math.min(maskW - 1, Math.floor((x / w) * maskW));
+        const maskVal = maskData[my * maskW + mx];
+        // maskVal 0 = background. Some models use confidence differently; selfie segmenter uses categories.
+        const isPerson = maskVal > 0;
+        const idx = (y * w + x) * 4;
+        if (!isPerson) {
+          pixels[idx + 3] = 0; // transparent background
+        }
+      }
+    }
+
+    ctx.putImageData(imageData, 0, 0);
+  } finally {
+    try { mask.close(); } catch { /* ignore */ }
+  }
+
+  onProgress('Background removed.');
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+  return { blob, canvas, objectUrl: URL.createObjectURL(blob) };
+}

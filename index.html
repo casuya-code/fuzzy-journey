@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>2D Dance Motion Studio</title>
+  </head>
+  <body>
+    <div id="app">
+      <header class="app-header">
+        <div class="brand">
+          <span class="brand-mark">2D</span>
+          <div>
+            <h1>Dance Motion Studio</h1>
+            <p class="tagline">Turn dance videos into animated photo performances — right in your browser.</p>
+          </div>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <section class="panel">
+          <h2>1. Reference dance</h2>
+          <p class="hint">Upload a dance video. Pose landmarks are extracted locally in your browser.</p>
+          <label class="field">
+            <span>Dance video</span>
+            <input id="video-input" type="file" accept="video/*" />
+          </label>
+          <div class="video-wrap">
+            <video id="source-video" controls playsinline></video>
+            <canvas id="pose-overlay" class="pose-overlay"></canvas>
+          </div>
+          <div class="actions">
+            <button id="extract-btn" class="primary" disabled>Extract motion</button>
+            <button id="stop-btn" class="secondary" disabled>Stop</button>
+          </div>
+          <div id="extract-status" class="status">Load a video to begin.</div>
+          <div class="progress-row">
+            <div class="progress-track"><div id="extract-progress" class="progress-bar"></div></div>
+            <span id="extract-progress-label" class="progress-label">0%</span>
+          </div>
+        </section>
+
+        <section class="panel">
+          <h2>2. Motion data</h2>
+          <p class="hint">Extracted landmarks and retargeted joint angles (per frame).</p>
+          <div class="stats">
+            <div class="stat"><span class="stat-label">Frames</span><span id="stat-frames" class="stat-value">0</span></div>
+            <div class="stat"><span class="stat-label">FPS</span><span id="stat-fps" class="stat-value">-</span></div>
+            <div class="stat"><span class="stat-label">Duration</span><span id="stat-duration" class="stat-value">-</span></div>
+          </div>
+          <label class="field">
+            <span>Frame preview</span>
+            <input id="frame-scrub" type="range" min="0" max="0" value="0" disabled />
+          </label>
+          <div class="field">
+            <span>Trim loop</span>
+            <div id="timeline-host"></div>
+          </div>
+          <div class="pose-readout">
+            <h3>Pose angles (selected frame)</h3>
+            <pre id="angles-readout" class="readout">No motion extracted yet.</pre>
+          </div>
+          <div class="actions">
+            <button id="download-btn" class="secondary" disabled>Download motion JSON</button>
+          </div>
+        </section>
+
+        <section class="panel">
+          <h2>3. Character photo & pins</h2>
+          <p class="hint">Upload a photo, then drag pins to the joints. These pins define how the photo will bend.</p>
+          <label class="field">
+            <span>Character photo</span>
+            <input id="photo-input" type="file" accept="image/*" />
+          </label>
+          <div class="actions">
+            <button id="auto-pin-btn" class="secondary" disabled>Auto-detect pins</button>
+            <button id="reset-pins-btn" class="secondary" disabled>Reset pins</button>
+            <button id="remove-bg-btn" class="secondary" disabled>Remove background</button>
+            <button id="build-rig-btn" class="primary" disabled>Build rig</button>
+            <button id="add-dancer-btn" class="secondary" disabled>Add dancer to stage</button>
+          </div>
+          <div id="pinner-status" class="status">Upload a photo to place joint pins.</div>
+          <div id="joint-pinner-host" class="pinner-host">
+            <div class="pinner-placeholder">Photo preview will appear here.</div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <h2>4. Stage preview</h2>
+          <p class="hint">Build a rig, then play the extracted motion on your character.</p>
+          <div class="actions">
+            <button id="play-btn" class="primary" disabled>Play</button>
+            <button id="pause-btn" class="secondary" disabled>Pause</button>
+            <button id="clear-stage-btn" class="secondary" disabled>Clear stage</button>
+            <button id="export-btn" class="secondary" disabled>Export video</button>
+            <label class="inline-field">
+              <span>Aspect</span>
+              <select id="aspect-select">
+                <option value="9:16" selected>9:16</option>
+                <option value="16:9">16:9</option>
+                <option value="1:1">1:1</option>
+              </select>
+            </label>
+            <label class="inline-field">
+              <span>Speed</span>
+              <select id="speed-select">
+                <option value="0.5">0.5x</option>
+                <option value="1" selected>1x</option>
+                <option value="1.5">1.5x</option>
+              </select>
+            </label>
+          </div>
+          <div id="stage-status" class="status">Build a rig to preview animation.</div>
+          <div id="stage-host" class="stage-host"></div>
+        </section>
+      </main>
+
+      <footer class="app-footer">
+        <span>Engine: MediaPipe Pose Landmarker (browser-local). Rig preview: PixiJS.</span>
+        <span id="engine-status" class="engine-status">Engine not loaded.</span>
+      </footer>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

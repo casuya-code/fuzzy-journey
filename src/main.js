@@ -1,0 +1,844 @@
+import './style.css';
+import { extractPoseFromVideo, loadPoseModel, computePoseAngles, buildMotionRecord } from './engine/index.js';
+import { createJointPinner } from './character/jointPinner.js';
+import { createMeshRig } from './character/meshRig.js';
+import { removeBackground } from './character/bgRemover.js';
+import { autoDetectPins } from './character/autoPin.js';
+import { createStage } from './stage/pixiStage.js';
+import { createWatermarkOverlay } from './stage/watermarkOverlay.js';
+import { exportVideo, downloadBlob } from './export/videoExporter.js';
+import { initTimelineControls } from './ui/timelineControls.js';
+import { openExportModal } from './ui/exportModal.js';
+import { Texture } from 'pixi.js';
+
+// --- Extraction UI ---
+const videoInput = document.getElementById('video-input');
+const videoEl = document.getElementById('source-video');
+const overlay = document.getElementById('pose-overlay');
+const extractBtn = document.getElementById('extract-btn');
+const stopBtn = document.getElementById('stop-btn');
+const statusEl = document.getElementById('extract-status');
+const progressBar = document.getElementById('extract-progress');
+const progressLabel = document.getElementById('extract-progress-label');
+const frameScrub = document.getElementById('frame-scrub');
+const anglesReadout = document.getElementById('angles-readout');
+const downloadBtn = document.getElementById('download-btn');
+const engineStatus = document.getElementById('engine-status');
+const statFrames = document.getElementById('stat-frames');
+const statFps = document.getElementById('stat-fps');
+const statDuration = document.getElementById('stat-duration');
+const timelineHost = document.getElementById('timeline-host');
+
+// --- Rig UI ---
+const photoInput = document.getElementById('photo-input');
+const autoPinBtn = document.getElementById('auto-pin-btn');
+const resetPinsBtn = document.getElementById('reset-pins-btn');
+const removeBgBtn = document.getElementById('remove-bg-btn');
+const buildRigBtn = document.getElementById('build-rig-btn');
+const addDancerBtn = document.getElementById('add-dancer-btn');
+const pinnerStatus = document.getElementById('pinner-status');
+const pinnerHost = document.getElementById('joint-pinner-host');
+const playBtn = document.getElementById('play-btn');
+const pauseBtn = document.getElementById('pause-btn');
+const clearStageBtn = document.getElementById('clear-stage-btn');
+const exportBtn = document.getElementById('export-btn');
+const aspectSelect = document.getElementById('aspect-select');
+const speedSelect = document.getElementById('speed-select');
+const stageStatus = document.getElementById('stage-status');
+const stageHost = document.getElementById('stage-host');
+
+let selectedFile = null;
+let extraction = null;
+let motionRecord = null;
+let landmarker = null;
+let abortController = null;
+let currentVideoObjectUrl = null;
+
+// Rig state
+let photoObjectUrl = null;
+let pinner = null;
+let stage = null;
+let rig = null; // last built rig (also in rigs[])
+let rigs = [];
+let watermark = null;
+let playbackRaf = null;
+let playbackStart = 0;
+let playbackOffset = 0;
+let isPlaying = false;
+let isExporting = false;
+let timeline = null;
+let trimRange = { start: 0, end: 0 };
+
+function setStatus(message, tone = 'info') {
+  statusEl.textContent = message;
+  statusEl.dataset.tone = tone;
+}
+
+function setProgress(percent) {
+  const clamped = Math.max(0, Math.min(100, percent));
+  progressBar.style.width = `${clamped}%`;
+  progressLabel.textContent = `${Math.round(clamped)}%`;
+}
+
+function setEngineStatus(message, tone = 'info') {
+  engineStatus.textContent = message;
+  engineStatus.dataset.tone = tone;
+}
+
+function setPinnerStatus(message, tone = 'info') {
+  pinnerStatus.textContent = message;
+  pinnerStatus.dataset.tone = tone;
+}
+
+function setStageStatus(message, tone = 'info') {
+  stageStatus.textContent = message;
+  stageStatus.dataset.tone = tone;
+}
+
+function resetResults() {
+  extraction = null;
+  motionRecord = null;
+  frameScrub.value = '0';
+  frameScrub.max = '0';
+  frameScrub.disabled = true;
+  downloadBtn.disabled = true;
+  anglesReadout.textContent = 'No motion extracted yet.';
+  statFrames.textContent = '0';
+  statFps.textContent = '-';
+  statDuration.textContent = '-';
+  clearOverlay();
+  stopPlayback();
+  updatePlayControls();
+}
+
+function clearOverlay() {
+  const ctx = overlay.getContext('2d');
+  ctx.clearRect(0, 0, overlay.width, overlay.height);
+}
+
+function syncOverlaySize() {
+  const w = videoEl.videoWidth || 0;
+  const h = videoEl.videoHeight || 0;
+  if (!w || !h) return;
+  overlay.width = w;
+  overlay.height = h;
+  overlay.style.width = '100%';
+  overlay.style.height = '100%';
+}
+
+function drawPoseFrame(frame) {
+  syncOverlaySize();
+  const ctx = overlay.getContext('2d');
+  ctx.clearRect(0, 0, overlay.width, overlay.height);
+  const landmarks = frame?.landmarks;
+  if (!landmarks || landmarks.length === 0) return;
+
+  const w = overlay.width;
+  const h = overlay.height;
+  const connections = [
+    [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
+    [11, 23], [12, 24], [23, 24], [23, 25], [25, 27],
+    [24, 26], [26, 28], [0, 11], [0, 12],
+  ];
+
+  ctx.lineWidth = Math.max(2, w * 0.004);
+  ctx.strokeStyle = '#7cf2c4';
+  ctx.fillStyle = '#ffcf5a';
+
+  for (const [a, b] of connections) {
+    const pa = landmarks[a];
+    const pb = landmarks[b];
+    if (!pa || !pb) continue;
+    if ((pa.visibility ?? 1) < 0.2 || (pb.visibility ?? 1) < 0.2) continue;
+    ctx.beginPath();
+    ctx.moveTo(pa.x * w, pa.y * h);
+    ctx.lineTo(pb.x * w, pb.y * h);
+    ctx.stroke();
+  }
+
+  for (const i of [0,11,12,13,14,15,16,23,24,25,26,27,28]) {
+    const p = landmarks[i];
+    if (!p || (p.visibility ?? 1) < 0.2) continue;
+    ctx.beginPath();
+    ctx.arc(p.x * w, p.y * h, Math.max(3, w * 0.006), 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function showFrame(index) {
+  if (!extraction || !extraction.frames.length) return;
+  const i = Math.max(0, Math.min(extraction.frames.length - 1, index));
+  const frame = extraction.frames[i];
+  frameScrub.value = String(i);
+  drawPoseFrame(frame);
+
+  const angles = computePoseAngles(frame.landmarks || []);
+  anglesReadout.textContent = JSON.stringify(
+    {
+      frame: i,
+      timeSeconds: Number(frame.t.toFixed(3)),
+      landmarkCount: (frame.landmarks || []).length,
+      angles,
+    },
+    null,
+    2,
+  );
+
+  if (Number.isFinite(frame.t)) {
+    const delta = Math.abs((videoEl.currentTime || 0) - frame.t);
+    if (delta > 0.04) videoEl.currentTime = frame.t;
+  }
+
+  // If rigs exist, pose them to this frame too (useful when paused/scrubbing).
+  if (rigs.length && frame?.landmarks) {
+    for (const r of rigs) r.applyPose(angles);
+  }
+}
+
+async function ensureModelLoaded() {
+  if (landmarker) return landmarker;
+  setEngineStatus('Loading MediaPipe pose model...', 'loading');
+  landmarker = await loadPoseModel({ runningMode: 'VIDEO' });
+  setEngineStatus('Pose model ready.', 'ready');
+  return landmarker;
+}
+
+async function handleVideoSelected(file) {
+  selectedFile = file || null;
+  resetResults();
+  if (!file) {
+    extractBtn.disabled = true;
+    setStatus('Load a video to begin.');
+    return;
+  }
+
+  if (currentVideoObjectUrl) {
+    URL.revokeObjectURL(currentVideoObjectUrl);
+    currentVideoObjectUrl = null;
+  }
+
+  const url = URL.createObjectURL(file);
+  currentVideoObjectUrl = url;
+  videoEl.src = url;
+  videoEl.load();
+  if (videoEl.readyState < 1) {
+    await new Promise((resolve) => {
+      videoEl.addEventListener('loadedmetadata', resolve, { once: true });
+    });
+  }
+  syncOverlaySize();
+  extractBtn.disabled = false;
+  setStatus(`Video loaded: ${file.name} (${videoEl.videoWidth}x${videoEl.videoHeight}, ${videoEl.duration.toFixed(2)}s)`, 'ready');
+}
+
+async function handleExtract() {
+  if (!selectedFile) return;
+
+  extractBtn.disabled = true;
+  stopBtn.disabled = false;
+  downloadBtn.disabled = true;
+  resetResults();
+  setProgress(0);
+
+  abortController = new AbortController();
+
+  try {
+    const model = await ensureModelLoaded();
+
+    const result = await extractPoseFromVideo({
+      videoSource: selectedFile,
+      landmarker: model,
+      targetFps: 30,
+      smooth: true,
+      smoothing: { minCutoff: 1.0, beta: 0.02, dCutoff: 1.0 },
+      signal: abortController.signal,
+      onProgress: (p) => {
+        if (typeof p.percent === 'number') setProgress(p.percent);
+        if (p.message) setStatus(p.message, p.phase === 'done' ? 'ready' : 'loading');
+      },
+    });
+
+    extraction = result;
+    motionRecord = buildMotionRecord({
+      frames: result.frames,
+      fps: result.meta.fps,
+      duration: result.meta.duration,
+      width: result.meta.width,
+      height: result.meta.height,
+      includeLandmarks: true,
+    });
+
+    statFrames.textContent = String(result.meta.frameCount);
+    statFps.textContent = String(result.meta.fps);
+    statDuration.textContent = `${result.meta.duration.toFixed(2)}s`;
+
+    frameScrub.max = String(Math.max(0, result.frames.length - 1));
+    frameScrub.disabled = result.frames.length === 0;
+    downloadBtn.disabled = result.frames.length === 0;
+
+    trimRange = { start: 0, end: result.meta.duration || 0 };
+    timeline?.setDuration(result.meta.duration || 0);
+    timeline?.setRange(trimRange);
+    playbackOffset = 0;
+
+    if (result.frames.length > 0) {
+      showFrame(0);
+      setStatus(`Extracted ${result.frames.length} frames. Scrub frames or build a rig to preview.`, 'ready');
+    } else {
+      setStatus('No pose frames were detected in this video.', 'warn');
+    }
+    updatePlayControls();
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      setStatus('Extraction cancelled.', 'warn');
+    } else {
+      console.error(err);
+      setStatus(`Extraction failed: ${err?.message || err}`, 'error');
+    }
+  } finally {
+    extractBtn.disabled = !selectedFile;
+    stopBtn.disabled = true;
+    abortController = null;
+  }
+}
+
+function handleStop() {
+  if (abortController) {
+    abortController.abort();
+    setStatus('Cancelling extraction...', 'warn');
+  }
+}
+
+function handleDownload() {
+  if (!motionRecord) return;
+  const name = (selectedFile?.name || 'dance-motion').replace(/\.[^.]+$/, '');
+  const blob = new Blob([JSON.stringify(motionRecord, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${name}.motion.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+// --- Character rigging ---
+
+async function handlePhotoSelected(file) {
+  if (!file) return;
+
+  if (photoObjectUrl) {
+    URL.revokeObjectURL(photoObjectUrl);
+    photoObjectUrl = null;
+  }
+  photoObjectUrl = URL.createObjectURL(file);
+
+  if (pinner) {
+    pinner.destroy();
+    pinner = null;
+  }
+
+  pinnerHost.innerHTML = '';
+  pinner = createJointPinner({
+    container: pinnerHost,
+    imageUrl: photoObjectUrl,
+    onChange: () => {
+      setPinnerStatus('Pins updated. Click "Build rig" or "Add dancer to stage".', 'info');
+    },
+  });
+
+  autoPinBtn.disabled = false;
+  resetPinsBtn.disabled = false;
+  removeBgBtn.disabled = false;
+  buildRigBtn.disabled = false;
+  addDancerBtn.disabled = false;
+  setPinnerStatus('Drag pins onto the character joints, or use Auto-detect pins.', 'ready');
+}
+
+async function ensureStage() {
+  if (stage) return stage;
+  stage = await createStage({ container: stageHost, aspect: '9:16', background: '#111318' });
+  watermark = createWatermarkOverlay({ text: 'Dance Motion Studio', visible: true });
+  stage.app.stage.addChild(watermark.container);
+  watermark.layout(stage.size.w, stage.size.h);
+
+  // Simple drag-to-position for rigs on the stage.
+  let dragging = null;
+  const canvas = stage.app.canvas;
+  const toWorld = (e) => {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: ((e.clientX - rect.left) / rect.width) * stage.size.w,
+      y: ((e.clientY - rect.top) / rect.height) * stage.size.h,
+    };
+  };
+  canvas.addEventListener('pointerdown', (e) => {
+    if (!rigs.length) return;
+    const p = toWorld(e);
+    // Pick the last rig (topmost added) for simplicity.
+    const target = rigs[rigs.length - 1];
+    dragging = { target, offsetX: p.x - target.container.x, offsetY: p.y - target.container.y, id: e.pointerId };
+    canvas.setPointerCapture?.(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!dragging || dragging.id !== e.pointerId) return;
+    const p = toWorld(e);
+    dragging.target.container.x = p.x - dragging.offsetX;
+    dragging.target.container.y = p.y - dragging.offsetY;
+  });
+  const endDrag = (e) => {
+    if (!dragging || (e && dragging.id !== e.pointerId)) return;
+    dragging = null;
+  };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+
+  return stage;
+}
+
+async function handleAutoPin() {
+  if (!photoObjectUrl || !pinner) return;
+  try {
+    autoPinBtn.disabled = true;
+    setPinnerStatus('Detecting pose on photo...', 'loading');
+    const { pins, confidence } = await autoDetectPins(photoObjectUrl);
+    pinner.setPins(pins);
+    setPinnerStatus(`Auto-detected pins (${Math.round(confidence * 100)}% coverage). Adjust if needed, then build/add dancer.`, 'ready');
+  } catch (err) {
+    console.error(err);
+    setPinnerStatus(`Auto-pin failed: ${err?.message || err}`, 'error');
+  } finally {
+    autoPinBtn.disabled = !photoObjectUrl;
+  }
+}
+
+async function handleRemoveBackground() {
+  if (!photoObjectUrl) return;
+  try {
+    removeBgBtn.disabled = true;
+    setPinnerStatus('Removing background (local segmentation)...', 'loading');
+    const result = await removeBackground(photoObjectUrl, {
+      onProgress: (msg) => setPinnerStatus(msg, 'loading'),
+    });
+
+    // Replace photo with transparent PNG.
+    if (photoObjectUrl) URL.revokeObjectURL(photoObjectUrl);
+    photoObjectUrl = result.objectUrl;
+    if (pinner) pinner.setImage(photoObjectUrl);
+    setPinnerStatus('Background removed. Adjust pins if needed, then build/add dancer.', 'ready');
+  } catch (err) {
+    console.error(err);
+    setPinnerStatus(`Background removal failed: ${err?.message || err}`, 'error');
+  } finally {
+    removeBgBtn.disabled = !photoObjectUrl;
+  }
+}
+
+function clearStageRigs() {
+  for (const r of rigs) {
+    try { r.destroy(); } catch { /* ignore */ }
+  }
+  rigs = [];
+  rig = null;
+  if (stage) {
+    // Remove all non-background children.
+    while (stage.world.children.length > 1) {
+      const child = stage.world.children[stage.world.children.length - 1];
+      stage.world.removeChild(child);
+      try { child.destroy?.({ children: true }); } catch { /* ignore */ }
+    }
+  }
+  updatePlayControls();
+}
+
+function layoutRigsOnStage() {
+  if (!stage || rigs.length === 0) return;
+  const stageSize = stage.size;
+  const pad = 80;
+  const slotW = (stageSize.w - pad * 2) / rigs.length;
+  const availH = stageSize.h - pad * 2;
+
+  rigs.forEach((r, i) => {
+    const container = r.container;
+    container.position.set(0, 0);
+    container.scale.set(1);
+    const local = container.getLocalBounds();
+    const bw = Math.max(1, local.width);
+    const bh = Math.max(1, local.height);
+    const scale = Math.min((slotW * 0.9) / bw, availH / bh);
+    container.scale.set(scale);
+    const b = container.getBounds();
+    const targetCx = pad + slotW * i + slotW / 2;
+    const targetCy = stageSize.h / 2;
+    container.x += targetCx - (b.x + b.width / 2);
+    container.y += targetCy - (b.y + b.height / 2);
+  });
+}
+
+async function buildRigFromCurrentPhoto({ replace = false } = {}) {
+  if (!pinner || !photoObjectUrl) return;
+  const s = await ensureStage();
+
+  if (replace) {
+    clearStageRigs();
+  }
+
+  const texture = await Texture.from(photoObjectUrl);
+  const pins = pinner.getPins();
+  const newRig = createMeshRig({ texture, pins, options: { showDebug: false } });
+  s.world.addChild(newRig.container);
+  rigs.push(newRig);
+  rig = newRig;
+
+  layoutRigsOnStage();
+
+  // Apply current frame if available.
+  if (extraction?.frames?.length) {
+    const idx = Number(frameScrub.value) || 0;
+    const frame = extraction.frames[idx];
+    if (frame) {
+      const angles = computePoseAngles(frame.landmarks || []);
+      for (const r of rigs) r.applyPose(angles);
+    }
+  }
+
+  updatePlayControls();
+  return newRig;
+}
+
+async function handleBuildRig() {
+  if (!pinner || !photoObjectUrl) return;
+  try {
+    buildRigBtn.disabled = true;
+    addDancerBtn.disabled = true;
+    setStageStatus('Building rig...', 'loading');
+    await buildRigFromCurrentPhoto({ replace: true });
+    setStageStatus('Rig built. Scrub frames or press Play to animate.', 'ready');
+  } catch (err) {
+    console.error(err);
+    setStageStatus(`Failed to build rig: ${err?.message || err}`, 'error');
+  } finally {
+    buildRigBtn.disabled = !pinner;
+    addDancerBtn.disabled = !pinner;
+  }
+}
+
+async function handleAddDancer() {
+  if (!pinner || !photoObjectUrl) return;
+  try {
+    addDancerBtn.disabled = true;
+    buildRigBtn.disabled = true;
+    setStageStatus('Adding dancer...', 'loading');
+    await buildRigFromCurrentPhoto({ replace: false });
+    setStageStatus(`Added dancer (${rigs.length} on stage). All dancers share the same motion.`, 'ready');
+  } catch (err) {
+    console.error(err);
+    setStageStatus(`Failed to add dancer: ${err?.message || err}`, 'error');
+  } finally {
+    addDancerBtn.disabled = !pinner;
+    buildRigBtn.disabled = !pinner;
+  }
+}
+
+function handleClearStage() {
+  stopPlayback();
+  clearStageRigs();
+  setStageStatus('Stage cleared.', 'info');
+}
+
+async function runExport({ preset, range }) {
+  if (!stage || !extraction?.frames?.length || rigs.length === 0 || isExporting) return;
+  let wasVideoPlaying = false;
+  try {
+    isExporting = true;
+    stopPlayback();
+    updatePlayControls();
+
+    const trim = range || getTrimRange();
+    const startSec = Math.max(0, trim.start ?? 0);
+    const endSec = Math.max(startSec + 0.1, trim.end ?? (extraction.meta.duration || 0));
+    const durationMs = Math.max(500, (endSec - startSec) * 1000);
+
+    // Apply aspect preset.
+    if (preset?.aspect && stage.setAspect) {
+      stage.setAspect(preset.aspect);
+      if (aspectSelect) aspectSelect.value = preset.aspect;
+      if (watermark) watermark.layout(stage.size.w, stage.size.h);
+      layoutRigsOnStage();
+    }
+
+    setStageStatus(`Exporting ${preset?.label || 'video'} (${(durationMs/1000).toFixed(2)}s)...`, 'loading');
+
+    // Best-effort audio sync: play source video from trim start during recording.
+    try {
+      videoEl.muted = true; // keep silent locally; captureStream can still provide audio track
+      videoEl.currentTime = startSec;
+      await new Promise((resolve) => {
+        const done = () => resolve();
+        videoEl.addEventListener('seeked', done, { once: true });
+        setTimeout(done, 300);
+      });
+      await videoEl.play();
+      wasVideoPlaying = true;
+    } catch {
+      // Audio capture may still work in some browsers; continue without synced playback.
+    }
+
+    // Start recording.
+    const recordPromise = exportVideo({
+      canvas: stage.app.canvas,
+      fps: preset?.fps || extraction.meta.fps || 30,
+      durationMs,
+      audioSourceVideo: videoEl,
+      mimeType: 'auto',
+      onProgress: (p) => {
+        if (p.phase === 'recording') setStageStatus(`Recording ${(durationMs/1000).toFixed(1)}s (${preset?.label || 'custom'})...`, 'loading');
+        if (p.phase === 'stopping') setStageStatus('Finalizing export...', 'loading');
+      },
+    });
+
+    // Drive animation over trim range.
+    const wallStart = performance.now();
+    await new Promise((resolve) => {
+      function tick() {
+        const elapsed = performance.now() - wallStart;
+        const tSec = startSec + Math.min(durationMs, elapsed) / 1000;
+        const fps = extraction.meta.fps || 30;
+        const idx = Math.min(extraction.frames.length - 1, Math.max(0, Math.round(tSec * fps)));
+        const frame = extraction.frames[idx];
+        if (frame) {
+          const angles = computePoseAngles(frame.landmarks || []);
+          for (const r of rigs) r.applyPose(angles);
+        }
+        if (elapsed >= durationMs) return resolve();
+        requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+    });
+
+    const result = await recordPromise;
+    const name = (selectedFile?.name || 'dance-motion').replace(/\.[^.]+$/, '');
+    const presetTag = preset?.id ? `-${preset.id}` : '';
+    downloadBlob(result.blob, `${name}${presetTag}.${result.extension}`);
+    setStageStatus(`Exported ${(result.blob.size / (1024*1024)).toFixed(2)} MB (${result.extension}, ${preset?.label || 'custom'}).`, 'ready');
+  } catch (err) {
+    console.error(err);
+    setStageStatus(`Export failed: ${err?.message || err}`, 'error');
+  } finally {
+    if (wasVideoPlaying) {
+      try { videoEl.pause(); } catch { /* ignore */ }
+    }
+    isExporting = false;
+    updatePlayControls();
+  }
+}
+
+function handleExport() {
+  if (!stage || !extraction?.frames?.length || rigs.length === 0 || isExporting) return;
+  openExportModal({
+    range: getTrimRange(),
+    onExport: ({ preset, range }) => {
+      runExport({ preset, range });
+    },
+  });
+}
+
+function fitRigToStage() {
+  if (!rig || !stage) return;
+  const container = rig.container;
+  container.position.set(0, 0);
+  container.scale.set(1);
+
+  const local = container.getLocalBounds();
+  const stageSize = stage.size;
+  const pad = 120;
+  const availW = stageSize.w - pad * 2;
+  const availH = stageSize.h - pad * 2;
+  const bw = Math.max(1, local.width);
+  const bh = Math.max(1, local.height);
+  const scale = Math.min(availW / bw, availH / bh);
+  container.scale.set(scale);
+
+  // Center using world bounds after scaling.
+  const b = container.getBounds();
+  const targetCx = stageSize.w / 2;
+  const targetCy = stageSize.h / 2;
+  const currentCx = b.x + b.width / 2;
+  const currentCy = b.y + b.height / 2;
+  container.x += targetCx - currentCx;
+  container.y += targetCy - currentCy;
+}
+
+function updatePlayControls() {
+  const hasMotion = !!(extraction && extraction.frames && extraction.frames.length > 0);
+  const hasRig = rigs.length > 0;
+  playBtn.disabled = !(hasMotion && hasRig) || isPlaying || isExporting;
+  pauseBtn.disabled = !isPlaying || isExporting;
+  clearStageBtn.disabled = rigs.length === 0 || isExporting;
+  exportBtn.disabled = !(hasMotion && hasRig) || isExporting;
+}
+
+function stopPlayback() {
+  if (playbackRaf) {
+    cancelAnimationFrame(playbackRaf);
+    playbackRaf = null;
+  }
+  isPlaying = false;
+  updatePlayControls();
+}
+
+function getPlaybackTimeMs() {
+  const speed = Number(speedSelect.value) || 1;
+  const now = performance.now();
+  return playbackOffset + (now - playbackStart) * speed;
+}
+
+function playbackTick() {
+  if (!isPlaying || !extraction?.frames?.length || rigs.length === 0) return;
+
+  const range = getTrimRange();
+  const startMs = range.start * 1000;
+  const endMs = range.end * 1000;
+  const loopMs = Math.max(100, endMs - startMs);
+  let tMs = getPlaybackTimeMs();
+  // Loop within trim range.
+  if (tMs < startMs) tMs = startMs;
+  if (tMs >= endMs) {
+    tMs = startMs + ((tMs - startMs) % loopMs);
+  }
+
+  const fps = extraction.meta.fps || 30;
+  const idx = Math.min(extraction.frames.length - 1, Math.max(0, Math.round((tMs / 1000) * fps)));
+  const frame = extraction.frames[idx];
+  if (frame) {
+    const angles = computePoseAngles(frame.landmarks || []);
+    for (const r of rigs) r.applyPose(angles);
+    frameScrub.value = String(idx);
+    drawPoseFrame(frame);
+    anglesReadout.textContent = JSON.stringify({
+      frame: idx,
+      timeSeconds: Number(frame.t.toFixed(3)),
+      landmarkCount: (frame.landmarks || []).length,
+      angles,
+    }, null, 2);
+  }
+
+  playbackRaf = requestAnimationFrame(playbackTick);
+}
+
+function handlePlay() {
+  if (!extraction?.frames?.length || rigs.length === 0) return;
+  if (isPlaying) return;
+  const range = getTrimRange();
+  const startMs = range.start * 1000;
+  const endMs = range.end * 1000;
+  if (playbackOffset < startMs || playbackOffset >= endMs) playbackOffset = startMs;
+  isPlaying = true;
+  playbackStart = performance.now();
+  updatePlayControls();
+  setStageStatus(`Playing trim ${range.start.toFixed(2)}s–${range.end.toFixed(2)}s...`, 'ready');
+  playbackTick();
+}
+
+function handlePause() {
+  if (!isPlaying) return;
+  playbackOffset = getPlaybackTimeMs();
+  stopPlayback();
+  setStageStatus('Paused.', 'info');
+}
+
+// --- Wire events ---
+videoInput.addEventListener('change', (e) => {
+  const file = e.target.files?.[0] || null;
+  handleVideoSelected(file).catch((err) => {
+    console.error(err);
+    setStatus(`Could not load video: ${err?.message || err}`, 'error');
+  });
+});
+
+extractBtn.addEventListener('click', () => { handleExtract(); });
+stopBtn.addEventListener('click', handleStop);
+downloadBtn.addEventListener('click', handleDownload);
+
+frameScrub.addEventListener('input', (e) => {
+  const idx = Number(e.target.value);
+  // When scrubbing manually, pause and sync offset.
+  if (isPlaying) {
+    playbackOffset = getPlaybackTimeMs();
+    stopPlayback();
+  }
+  const frame = extraction?.frames?.[idx];
+  if (frame) playbackOffset = frame.t * 1000;
+  showFrame(idx);
+});
+
+videoEl.addEventListener('loadedmetadata', syncOverlaySize);
+videoEl.addEventListener('resize', syncOverlaySize);
+
+photoInput.addEventListener('change', (e) => {
+  const file = e.target.files?.[0] || null;
+  handlePhotoSelected(file).catch((err) => {
+    console.error(err);
+    setPinnerStatus(`Could not load photo: ${err?.message || err}`, 'error');
+  });
+});
+
+autoPinBtn.addEventListener('click', () => { handleAutoPin(); });
+resetPinsBtn.addEventListener('click', () => {
+  if (pinner) {
+    pinner.resetPins();
+    setPinnerStatus('Pins reset to defaults. Adjust and rebuild rig.', 'info');
+  }
+});
+
+removeBgBtn.addEventListener('click', () => { handleRemoveBackground(); });
+buildRigBtn.addEventListener('click', () => { handleBuildRig(); });
+addDancerBtn.addEventListener('click', () => { handleAddDancer(); });
+clearStageBtn.addEventListener('click', handleClearStage);
+exportBtn.addEventListener('click', () => { handleExport(); });
+playBtn.addEventListener('click', handlePlay);
+pauseBtn.addEventListener('click', handlePause);
+
+speedSelect.addEventListener('change', () => {
+  if (isPlaying) {
+    // Rebase offset at new speed.
+    playbackOffset = getPlaybackTimeMs();
+    playbackStart = performance.now();
+  }
+});
+
+aspectSelect.addEventListener('change', async () => {
+  const aspect = aspectSelect.value;
+  const s = await ensureStage();
+  s.setAspect(aspect);
+  if (watermark) watermark.layout(s.size.w, s.size.h);
+  layoutRigsOnStage();
+});
+
+function getTrimRange() {
+  const dur = extraction?.meta?.duration || 0;
+  const start = Math.max(0, Math.min(trimRange.start || 0, dur));
+  const endRaw = trimRange.end || dur;
+  const end = Math.max(start + 0.1, Math.min(endRaw, dur || endRaw));
+  return { start, end, duration: dur };
+}
+
+// Init
+timeline = initTimelineControls({
+  container: timelineHost,
+  duration: 0,
+  minGap: 0.5,
+  onChange: (range) => {
+    trimRange = { start: range.start, end: range.end };
+    // When paused, keep preview inside range.
+    if (!isPlaying) playbackOffset = trimRange.start * 1000;
+  },
+});
+
+setStatus('Load a dance video to begin.');
+setEngineStatus('Model loads on first extraction (CDN).', 'info');
+setProgress(0);
+setPinnerStatus('Upload a photo to place joint pins.');
+setStageStatus('Build a rig to preview animation.');
+updatePlayControls();
