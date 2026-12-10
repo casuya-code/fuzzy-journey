@@ -45,7 +45,9 @@ const playBtn = document.getElementById('play-btn');
 const pauseBtn = document.getElementById('pause-btn');
 const clearStageBtn = document.getElementById('clear-stage-btn');
 const resetLayoutBtn = document.getElementById('reset-layout-btn');
+const removeDancerBtn = document.getElementById('remove-dancer-btn');
 const exportBtn = document.getElementById('export-btn');
+const dancerScaleInput = document.getElementById('dancer-scale');
 const aspectSelect = document.getElementById('aspect-select');
 const speedSelect = document.getElementById('speed-select');
 const stageStatus = document.getElementById('stage-status');
@@ -64,6 +66,7 @@ let pinner = null;
 let stage = null;
 let rig = null; // last built rig (also in rigs[])
 let rigs = [];
+let selectedRig = null;
 let watermark = null;
 let playbackRaf = null;
 let playbackStart = 0;
@@ -506,6 +509,13 @@ async function ensureStage() {
     if (!rigs.length) return;
     const p = toWorld(e);
     const target = pickRig(p) || rigs[rigs.length - 1];
+    selectedRig = target;
+    if (dancerScaleInput) {
+      const base = target.baseScale || target.container.scale.x || 1;
+      const pct = Math.round(((target.container.scale.x || base) / base) * 100);
+      dancerScaleInput.value = String(Math.max(50, Math.min(150, pct)));
+    }
+    updatePlayControls();
     dragging = { target, offsetX: p.x - target.container.x, offsetY: p.y - target.container.y, id: e.pointerId };
     canvas.setPointerCapture?.(e.pointerId);
   });
@@ -569,6 +579,7 @@ function clearStageRigs() {
   }
   rigs = [];
   rig = null;
+  selectedRig = null;
   if (stage) {
     // Remove all non-background children.
     while (stage.world.children.length > 1) {
@@ -596,6 +607,7 @@ function layoutRigsOnStage() {
     const bh = Math.max(1, local.height);
     const scale = Math.min((slotW * 0.9) / bw, availH / bh);
     container.scale.set(scale);
+    r.baseScale = scale;
     const b = container.getBounds();
     const targetCx = pad + slotW * i + slotW / 2;
     const targetCy = stageSize.h / 2;
@@ -618,6 +630,7 @@ async function buildRigFromCurrentPhoto({ replace = false } = {}) {
   s.world.addChild(newRig.container);
   rigs.push(newRig);
   rig = newRig;
+  selectedRig = newRig;
 
   layoutRigsOnStage();
 
@@ -805,6 +818,7 @@ function updatePlayControls() {
   pauseBtn.disabled = !isPlaying || isExporting;
   clearStageBtn.disabled = rigs.length === 0 || isExporting;
   resetLayoutBtn.disabled = rigs.length === 0 || isExporting;
+  removeDancerBtn.disabled = !selectedRig || isExporting;
   exportBtn.disabled = !(hasMotion && hasRig) || isExporting;
 }
 
@@ -950,6 +964,33 @@ buildRigBtn.addEventListener('click', () => { handleBuildRig(); });
 addDancerBtn.addEventListener('click', () => { handleAddDancer(); });
 clearStageBtn.addEventListener('click', handleClearStage);
 resetLayoutBtn.addEventListener('click', () => { layoutRigsOnStage(); setStageStatus('Stage layout reset.', 'info'); });
+removeDancerBtn.addEventListener('click', () => {
+  if (!selectedRig) return;
+  const idx = rigs.indexOf(selectedRig);
+  if (idx >= 0) {
+    try { stage?.world?.removeChild(selectedRig.container); } catch {}
+    try { selectedRig.destroy(); } catch {}
+    rigs.splice(idx, 1);
+  }
+  selectedRig = rigs[rigs.length - 1] || null;
+  rig = selectedRig;
+  updatePlayControls();
+  setStageStatus(`Removed dancer. ${rigs.length} remaining.`, 'info');
+});
+dancerScaleInput.addEventListener('input', () => {
+  if (!selectedRig) return;
+  const base = selectedRig.baseScale || selectedRig.container.scale.x || 1;
+  const factor = base * (Number(dancerScaleInput.value) / 100);
+  const b = selectedRig.container.getBounds();
+  const cx = b.x + b.width / 2;
+  const cy = b.y + b.height / 2;
+  selectedRig.container.scale.set(Math.max(0.05, factor));
+  const b2 = selectedRig.container.getBounds();
+  const cx2 = b2.x + b2.width / 2;
+  const cy2 = b2.y + b2.height / 2;
+  selectedRig.container.x += cx - cx2;
+  selectedRig.container.y += cy - cy2;
+});
 exportBtn.addEventListener('click', () => { handleExport(); });
 playBtn.addEventListener('click', handlePlay);
 pauseBtn.addEventListener('click', handlePause);

@@ -99,6 +99,7 @@
             <button id="pause-btn" class="secondary" disabled>Pause</button>
             <button id="clear-stage-btn" class="secondary" disabled>Clear stage</button>
             <button id="reset-layout-btn" class="secondary" disabled>Reset layout</button>
+            <button id="remove-dancer-btn" class="secondary" disabled>Remove selected</button>
             <button id="export-btn" class="secondary" disabled>Export video</button>
             <label class="inline-field">
               <span>Aspect</span>
@@ -115,6 +116,10 @@
                 <option value="1" selected>1x</option>
                 <option value="1.5">1.5x</option>
               </select>
+            </label>
+            <label class="inline-field">
+              <span>Scale</span>
+              <input id="dancer-scale" type="range" min="50" max="150" value="100" />
             </label>
           </div>
           <div id="stage-status" class="status">Build a rig to preview animation.</div>
