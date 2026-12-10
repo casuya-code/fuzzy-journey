@@ -378,24 +378,56 @@ function fillNullAnglesFromPrevious(prev, next) {
   return next ?? prev;
 }
 
+function hasLandmarks(frame) {
+  return Array.isArray(frame?.landmarks) && frame.landmarks.length > 0;
+}
+
 /**
- * Interpolate missing/low-confidence angle frames and fill null limb values.
+ * Recompute per-frame angles from landmarks. Frames without landmarks keep angles null.
+ * This is the safe "source of truth" before interpolation.
+ */
+export function recomputeAnglesFromLandmarks(frames, opts = {}) {
+  if (!Array.isArray(frames)) return [];
+  return frames.map((frame) => {
+    const out = { ...frame };
+    if (hasLandmarks(frame)) {
+      out.angles = computePoseAngles(frame.landmarks, opts);
+      // Mark as not interpolated (real computed frame).
+      if (out.angles && typeof out.angles === 'object') out.angles.interpolated = false;
+    } else {
+      out.angles = frame.angles ?? null;
+    }
+    return out;
+  });
+}
+
+/**
+ * Interpolate missing/empty-landmark frames and fill null limb values.
+ * IMPORTANT: frames with landmarks keep their computed angles (never overwritten).
  * @param {Array<{t:number, angles:object, landmarks?:any}>} frames
  * @returns {Array<{t:number, angles:object, landmarks?:any}>}
  */
 export function interpolateMotionFrames(frames) {
   if (!Array.isArray(frames) || frames.length === 0) return [];
 
-  const out = frames.map((f) => ({ ...f, angles: f.angles ? structuredCloneSafe(f.angles) : null }));
-  const isUsable = (f) => f && f.angles && !f.angles.lowConfidence;
+  // Always compute angles from landmarks first when available.
+  const out = recomputeAnglesFromLandmarks(frames).map((f) => ({
+    ...f,
+    angles: f.angles ? structuredCloneSafe(f.angles) : null,
+  }));
 
-  // First pass: interpolate whole-frame gaps.
+  // A frame is usable for interpolation anchors if it has landmarks-derived angles.
+  const isAnchor = (f) => hasLandmarks(f) && f?.angles;
+
+  // Interpolate only frames that have NO landmarks (or no angles at all).
   for (let i = 0; i < out.length; i++) {
-    if (isUsable(out[i])) continue;
+    if (hasLandmarks(out[i]) && out[i].angles) continue; // keep real frame
+    if (out[i].angles && !out[i].angles.lowConfidence) continue;
+
     let prev = i - 1;
-    while (prev >= 0 && !isUsable(out[prev])) prev--;
+    while (prev >= 0 && !isAnchor(out[prev])) prev--;
     let next = i + 1;
-    while (next < out.length && !isUsable(out[next])) next++;
+    while (next < out.length && !isAnchor(out[next])) next++;
 
     if (prev >= 0 && next < out.length) {
       const t0 = out[prev].t ?? prev;
@@ -405,17 +437,19 @@ export function interpolateMotionFrames(frames) {
       const alpha = clamp01((t - t0) / span);
       out[i].angles = deepLerpAngles(out[prev].angles, out[next].angles, alpha);
       if (out[i].angles && typeof out[i].angles === 'object') {
-        out[i].angles.lowConfidence = false;
         out[i].angles.interpolated = true;
+        out[i].angles.lowConfidence = false;
       }
     } else if (prev >= 0) {
       out[i].angles = structuredCloneSafe(out[prev].angles);
+      if (out[i].angles) out[i].angles.interpolated = true;
     } else if (next < out.length) {
       out[i].angles = structuredCloneSafe(out[next].angles);
+      if (out[i].angles) out[i].angles.interpolated = true;
     }
   }
 
-  // Second pass: fill per-limb nulls from previous valid values.
+  // Fill per-limb nulls (including in lowConfidence landmark frames) from previous.
   let prevAngles = null;
   for (let i = 0; i < out.length; i++) {
     if (!out[i].angles) {
@@ -438,6 +472,16 @@ export function interpolateMotionFrames(frames) {
   }
 
   return out;
+}
+
+/**
+ * Quick-fix helper for an existing motion JSON record:
+ * recompute angles from landmarks, then interpolate only missing-landmark gaps.
+ */
+export function repairMotionRecord(record) {
+  if (!record || !Array.isArray(record.frames)) return record;
+  const frames = interpolateMotionFrames(record.frames);
+  return { ...record, frames };
 }
 
 function structuredCloneSafe(v) {

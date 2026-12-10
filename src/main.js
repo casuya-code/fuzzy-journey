@@ -388,9 +388,8 @@ async function handleExtract() {
     });
 
     extraction = result;
-    motionAngles = interpolateMotionFrames(
-      result.frames.map((f) => ({ t: f.t, landmarks: f.landmarks, angles: computePoseAngles(f.landmarks || []) }))
-    ).map((f) => f.angles);
+    const repairedFrames = interpolateMotionFrames(result.frames);
+    motionAngles = repairedFrames.map((f) => f.angles);
 
     motionRecord = buildMotionRecord({
       frames: result.frames,
@@ -400,7 +399,7 @@ async function handleExtract() {
       height: result.meta.height,
       includeLandmarks: true,
     });
-    // Also store interpolated angles in record for export/use.
+    // Store repaired/interpolated angles in record.
     motionRecord.frames = motionRecord.frames.map((f, i) => ({ ...f, angles: motionAngles[i] || f.angles }));
 
     statFrames.textContent = String(result.meta.frameCount);
@@ -601,8 +600,11 @@ async function handleImportMotion(file) {
       },
       frames: normalized,
     };
-    const baseAngles = normalized.map((f, i) => frames[i]?.angles || computePoseAngles(f.landmarks || []));
-    motionAngles = interpolateMotionFrames(normalized.map((f, i) => ({ t: f.t, angles: baseAngles[i] }))).map((f) => f.angles);
+    const repairedFrames = interpolateMotionFrames(normalized.map((f, i) => ({
+      ...f,
+      angles: frames[i]?.angles ?? null,
+    })));
+    motionAngles = repairedFrames.map((f) => f.angles);
 
     motionRecord = data?.type === 'dance-motion-record' ? data : buildMotionRecord({
       frames: normalized,
