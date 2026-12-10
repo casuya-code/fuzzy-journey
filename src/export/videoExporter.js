@@ -59,6 +59,7 @@ export async function exportVideo({
   fps = 30,
   durationMs = 0,
   audioSourceVideo = null,
+  audioStream = null,
   mimeType = 'auto',
   videoBitsPerSecond = 5000000,
   onProgress,
@@ -73,11 +74,9 @@ export async function exportVideo({
   const tracks = [...canvasStream.getVideoTracks()];
 
   // Add audio if available.
-  if (audioSourceVideo) {
-    const audioStream = captureAudioStreamFromVideo(audioSourceVideo);
-    if (audioStream) {
-      for (const t of audioStream.getAudioTracks()) tracks.push(t);
-    }
+  const audio = audioStream || (audioSourceVideo ? captureAudioStreamFromVideo(audioSourceVideo) : null);
+  if (audio) {
+    for (const t of audio.getAudioTracks()) tracks.push(t);
   }
 
   const stream = new MediaStream(tracks);

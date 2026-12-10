@@ -5,8 +5,10 @@ import { createMeshRig } from './character/meshRig.js';
 import { removeBackground } from './character/bgRemover.js';
 import { autoDetectPins } from './character/autoPin.js';
 import { createStage } from './stage/pixiStage.js';
+import { createMultiDancer } from './stage/multiDancer.js';
 import { createWatermarkOverlay } from './stage/watermarkOverlay.js';
 import { exportVideo, downloadBlob } from './export/videoExporter.js';
+import { extractAudioFromVideo, audioBufferToStream } from './export/audioExtractor.js';
 import { initTimelineControls } from './ui/timelineControls.js';
 import { openExportModal } from './ui/exportModal.js';
 import { Texture, Sprite } from 'pixi.js';
@@ -75,6 +77,7 @@ let selectedRig = null;
 let watermark = null;
 let bgSprite = null;
 let bgImageTexture = null;
+let dancerManager = null;
 let playbackRaf = null;
 let playbackStart = 0;
 let playbackOffset = 0;
@@ -487,6 +490,7 @@ async function handlePhotoSelected(file) {
 async function ensureStage() {
   if (stage) return stage;
   stage = await createStage({ container: stageHost, aspect: '9:16', background: '#111318' });
+  dancerManager = createMultiDancer({ world: stage.world });
   watermark = createWatermarkOverlay({ text: 'Dance Motion Studio', visible: true });
   stage.app.stage.addChild(watermark.container);
   watermark.layout(stage.size.w, stage.size.h);
@@ -582,18 +586,21 @@ async function handleRemoveBackground() {
 }
 
 function clearStageRigs() {
-  for (const r of rigs) {
-    try { r.destroy(); } catch { /* ignore */ }
+  if (dancerManager) {
+    dancerManager.clear();
+  } else {
+    for (const r of rigs) { try { r.destroy(); } catch {} }
   }
-  rigs = [];
+  rigs = dancerManager ? dancerManager.getDancers() : [];
   rig = null;
   selectedRig = null;
+  // Also remove any stray rig containers except bg layer/sprite.
   if (stage) {
-    // Remove all non-background children.
-    while (stage.world.children.length > 1) {
-      const child = stage.world.children[stage.world.children.length - 1];
-      stage.world.removeChild(child);
-      try { child.destroy?.({ children: true }); } catch { /* ignore */ }
+    const keep = new Set([stage.world.children[0], bgSprite].filter(Boolean));
+    for (const child of [...stage.world.children]) {
+      if (!keep.has(child)) {
+        try { stage.world.removeChild(child); } catch {}
+      }
     }
   }
   updatePlayControls();
@@ -635,8 +642,9 @@ async function buildRigFromCurrentPhoto({ replace = false } = {}) {
   const texture = await Texture.from(photoObjectUrl);
   const pins = pinner.getPins();
   const newRig = createMeshRig({ texture, pins, options: { showDebug: debugRig } });
-  s.world.addChild(newRig.container);
-  rigs.push(newRig);
+  if (dancerManager) dancerManager.addDancer(newRig);
+  else { s.world.addChild(newRig.container); rigs.push(newRig); }
+  rigs = dancerManager ? dancerManager.getDancers() : rigs;
   rig = newRig;
   selectedRig = newRig;
 
@@ -699,6 +707,7 @@ function handleClearStage() {
 async function runExport({ preset, range }) {
   if (!stage || !extraction?.frames?.length || rigs.length === 0 || isExporting) return;
   let wasVideoPlaying = false;
+  let stopAudio = null;
   try {
     isExporting = true;
     stopPlayback();
@@ -734,12 +743,28 @@ async function runExport({ preset, range }) {
       // Audio capture may still work in some browsers; continue without synced playback.
     }
 
+    // Prefer decoded audio from source file for export; fall back to captureStream.
+    let audioStream = null;
+    if (selectedFile) {
+      try {
+        const audio = await extractAudioFromVideo(selectedFile);
+        if (audio?.audioBuffer) {
+          const out = audioBufferToStream(audio.audioBuffer, { startOffset: startSec });
+          audioStream = out.stream;
+          stopAudio = out.stop;
+        }
+      } catch {
+        // fallback below
+      }
+    }
+
     // Start recording.
     const recordPromise = exportVideo({
       canvas: stage.app.canvas,
       fps: preset?.fps || extraction.meta.fps || 30,
       durationMs,
-      audioSourceVideo: videoEl,
+      audioSourceVideo: audioStream ? null : videoEl,
+      audioStream,
       mimeType: 'auto',
       onProgress: (p) => {
         if (p.phase === 'recording') setStageStatus(`Recording ${(durationMs/1000).toFixed(1)}s (${preset?.label || 'custom'})...`, 'loading');
@@ -777,6 +802,9 @@ async function runExport({ preset, range }) {
   } finally {
     if (wasVideoPlaying) {
       try { videoEl.pause(); } catch { /* ignore */ }
+    }
+    if (typeof stopAudio === 'function') {
+      try { await stopAudio(); } catch {}
     }
     isExporting = false;
     updatePlayControls();
@@ -976,12 +1004,12 @@ clearStageBtn.addEventListener('click', handleClearStage);
 resetLayoutBtn.addEventListener('click', () => { layoutRigsOnStage(); setStageStatus('Stage layout reset.', 'info'); });
 removeDancerBtn.addEventListener('click', () => {
   if (!selectedRig) return;
-  const idx = rigs.indexOf(selectedRig);
-  if (idx >= 0) {
-    try { stage?.world?.removeChild(selectedRig.container); } catch {}
-    try { selectedRig.destroy(); } catch {}
-    rigs.splice(idx, 1);
+  if (dancerManager) dancerManager.removeDancer(selectedRig);
+  else {
+    const idx = rigs.indexOf(selectedRig);
+    if (idx >= 0) { try { selectedRig.destroy(); } catch {} rigs.splice(idx, 1); }
   }
+  rigs = dancerManager ? dancerManager.getDancers() : rigs;
   selectedRig = rigs[rigs.length - 1] || null;
   rig = selectedRig;
   updatePlayControls();
