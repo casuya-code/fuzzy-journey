@@ -239,7 +239,9 @@ export async function extractPoseFromVideo({
     });
 
     const frames = [];
-    let lastTimestampMs = -1;
+    // MediaPipe VIDEO mode requires monotonically increasing timestamps across the
+    // lifetime of the landmarker instance. Offset if this instance was used before.
+    let lastTimestampMs = Number(landmarker.__dmLastTimestampMs ?? -1);
 
     for (let i = 0; i < totalFrames; i++) {
       throwIfAborted();
@@ -249,8 +251,14 @@ export async function extractPoseFromVideo({
 
       // MediaPipe VIDEO mode requires monotonically increasing timestamps.
       let timestampMs = Math.round(t * 1000);
+      // Ensure monotonic increase within and across runs for this landmarker.
       if (timestampMs <= lastTimestampMs) timestampMs = lastTimestampMs + 1;
+      // Also ensure we start above any previous run's last timestamp.
+      if (landmarker.__dmLastTimestampMs != null && timestampMs <= landmarker.__dmLastTimestampMs) {
+        timestampMs = landmarker.__dmLastTimestampMs + 1;
+      }
       lastTimestampMs = timestampMs;
+      landmarker.__dmLastTimestampMs = timestampMs;
 
       const result = landmarker.detectForVideo(video, timestampMs);
       const pose = result?.landmarks?.[0] || null;
