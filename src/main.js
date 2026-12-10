@@ -52,6 +52,7 @@ const dancerScaleInput = document.getElementById('dancer-scale');
 const flipDancerBtn = document.getElementById('flip-dancer-btn');
 const bgColorInput = document.getElementById('bg-color');
 const bgImageInput = document.getElementById('bg-image-input');
+const debugRigToggle = document.getElementById('debug-rig');
 const aspectSelect = document.getElementById('aspect-select');
 const speedSelect = document.getElementById('speed-select');
 const stageStatus = document.getElementById('stage-status');
@@ -81,6 +82,7 @@ let isExporting = false;
 let timeline = null;
 let trimRange = { start: 0, end: 0 };
 let mirrorMotion = false;
+let debugRig = false;
 
 function mirrorAngleDeg(a) {
   if (a == null) return a;
@@ -631,7 +633,7 @@ async function buildRigFromCurrentPhoto({ replace = false } = {}) {
 
   const texture = await Texture.from(photoObjectUrl);
   const pins = pinner.getPins();
-  const newRig = createMeshRig({ texture, pins, options: { showDebug: false } });
+  const newRig = createMeshRig({ texture, pins, options: { showDebug: debugRig } });
   s.world.addChild(newRig.container);
   rigs.push(newRig);
   rig = newRig;
@@ -1013,6 +1015,11 @@ dancerScaleInput.addEventListener('input', () => {
 bgColorInput.addEventListener('input', async () => {
   const s = await ensureStage();
   s.setBackground(bgColorInput.value);
+});
+
+debugRigToggle.addEventListener('change', () => {
+  debugRig = !!debugRigToggle.checked;
+  for (const r of rigs) r.setDebug?.(debugRig);
 });
 
 bgImageInput.addEventListener('change', async (e) => {
