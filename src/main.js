@@ -27,6 +27,9 @@ const anglesReadout = document.getElementById('angles-readout');
 const downloadBtn = document.getElementById('download-btn');
 const importMotionBtn = document.getElementById('import-motion-btn');
 const motionImportInput = document.getElementById('motion-import-input');
+const saveProjectBtn = document.getElementById('save-project-btn');
+const loadProjectBtn = document.getElementById('load-project-btn');
+const projectImportInput = document.getElementById('project-import-input');
 const mirrorMotionToggle = document.getElementById('mirror-motion');
 const engineStatus = document.getElementById('engine-status');
 const statFrames = document.getElementById('stat-frames');
@@ -386,6 +389,57 @@ function handleDownload() {
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+}
+
+function handleSaveProject() {
+  const project = {
+    version: 1,
+    type: 'dance-motion-project',
+    savedAt: new Date().toISOString(),
+    motion: motionRecord || null,
+    trimRange,
+    mirrorMotion,
+    aspect: aspectSelect?.value || '9:16',
+    pins: pinner?.getPins?.() || null,
+  };
+  const blob = new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' });
+  downloadBlob(blob, 'dance-project.json');
+  setStatus('Project saved (motion + settings + pins).', 'ready');
+}
+
+async function handleLoadProject(file) {
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    if (data?.type !== 'dance-motion-project') throw new Error('Not a project file.');
+    if (data.motion) {
+      const motionFile = new File([JSON.stringify(data.motion)], 'project.motion.json', { type: 'application/json' });
+      await handleImportMotion(motionFile);
+    }
+    if (data.trimRange) {
+      trimRange = data.trimRange;
+      timeline?.setRange(trimRange);
+    }
+    if (typeof data.mirrorMotion === 'boolean') {
+      mirrorMotion = data.mirrorMotion;
+      if (mirrorMotionToggle) mirrorMotionToggle.checked = mirrorMotion;
+    }
+    if (data.aspect && aspectSelect) {
+      aspectSelect.value = data.aspect;
+      const s = await ensureStage();
+      s.setAspect(data.aspect);
+      if (watermark) watermark.layout(s.size.w, s.size.h);
+      fitBackgroundImage();
+      layoutRigsOnStage();
+    }
+    if (data.pins && pinner) {
+      pinner.setPins(data.pins);
+    }
+    setStatus('Project loaded.', 'ready');
+  } catch (err) {
+    console.error(err);
+    setStatus(`Project load failed: ${err?.message || err}`, 'error');
+  }
 }
 
 async function handleImportMotion(file) {
@@ -946,6 +1000,13 @@ motionImportInput.addEventListener('change', (e) => {
   const file = e.target.files?.[0] || null;
   handleImportMotion(file);
   motionImportInput.value = '';
+});
+saveProjectBtn.addEventListener('click', handleSaveProject);
+loadProjectBtn.addEventListener('click', () => projectImportInput.click());
+projectImportInput.addEventListener('change', (e) => {
+  const file = e.target.files?.[0] || null;
+  handleLoadProject(file);
+  projectImportInput.value = '';
 });
 mirrorMotionToggle.addEventListener('change', () => {
   mirrorMotion = !!mirrorMotionToggle.checked;
