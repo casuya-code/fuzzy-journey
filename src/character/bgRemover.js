@@ -98,19 +98,37 @@ export async function removeBackground(source, opts = {}) {
     const maskW = mask.width;
     const maskH = mask.height;
 
-    // Category mask: for selfie segmenter, 0 is background, >0 is person (category).
-    // We need to map mask coords to image coords.
+    // Build alpha map (with simple edge feather).
+    const alpha = new Uint8ClampedArray(w * h);
     for (let y = 0; y < h; y++) {
       const my = Math.min(maskH - 1, Math.floor((y / h) * maskH));
       for (let x = 0; x < w; x++) {
         const mx = Math.min(maskW - 1, Math.floor((x / w) * maskW));
         const maskVal = maskData[my * maskW + mx];
-        // maskVal 0 = background. Some models use confidence differently; selfie segmenter uses categories.
-        const isPerson = maskVal > 0;
-        const idx = (y * w + x) * 4;
-        if (!isPerson) {
-          pixels[idx + 3] = 0; // transparent background
+        alpha[y * w + x] = maskVal > 0 ? 255 : 0;
+      }
+    }
+    // Feather edges (small box blur on alpha).
+    const feather = 2;
+    const blurred = new Uint8ClampedArray(alpha);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        let sum = 0, count = 0;
+        for (let dy = -feather; dy <= feather; dy++) {
+          const yy = y + dy; if (yy < 0 || yy >= h) continue;
+          for (let dx = -feather; dx <= feather; dx++) {
+            const xx = x + dx; if (xx < 0 || xx >= w) continue;
+            sum += alpha[yy * w + xx]; count++;
+          }
         }
+        blurred[y * w + x] = Math.round(sum / (count || 1));
+      }
+    }
+
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = (y * w + x) * 4;
+        pixels[idx + 3] = blurred[y * w + x];
       }
     }
 

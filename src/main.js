@@ -597,7 +597,7 @@ async function handlePhotoSelected(file) {
   removeBgBtn.disabled = false;
   buildRigBtn.disabled = false;
   addDancerBtn.disabled = false;
-  setPinnerStatus('Drag pins onto the character joints, or use Auto-detect pins.', 'ready');
+  setPinnerStatus('Drag pins onto the character joints, or use Auto-detect pins. Tip: remove background before building rig to avoid warping the background.', 'ready');
 }
 
 async function ensureStage() {
