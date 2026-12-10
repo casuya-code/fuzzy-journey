@@ -99,13 +99,43 @@ export async function removeBackground(source, opts = {}) {
     const maskH = mask.height;
 
     // Build alpha map (with simple edge feather).
+    // Determine which category is "person" by sampling center vs corners.
+    const sample = (nx, ny) => {
+      const mx = Math.min(maskW - 1, Math.max(0, Math.floor(nx * maskW)));
+      const my = Math.min(maskH - 1, Math.max(0, Math.floor(ny * maskH)));
+      return maskData[my * maskW + mx];
+    };
+    const centerVal = sample(0.5, 0.5);
+    const cornerAvg = (sample(0.05,0.05) + sample(0.95,0.05) + sample(0.05,0.95) + sample(0.95,0.95)) / 4;
+    // Person is usually at center; background at corners.
+    // If center matches "nonzero" but corners are zero, person=nonzero.
+    // If inverted, flip.
+    const personIsNonZero = Math.abs(centerVal - 0) >= Math.abs(centerVal - cornerAvg)
+      ? (centerVal !== 0)
+      : (centerVal === 0 ? false : true);
+    // More robust: choose value that appears more in center region.
+    let centerNonZero = 0, centerTotal = 0;
+    for (let yy = 0.35; yy <= 0.65; yy += 0.05) {
+      for (let xx = 0.35; xx <= 0.65; xx += 0.05) {
+        centerTotal++;
+        if (sample(xx, yy) > 0) centerNonZero++;
+      }
+    }
+    let cornerNonZero = 0, cornerTotal = 0;
+    for (const [xx,yy] of [[0.05,0.05],[0.1,0.1],[0.9,0.05],[0.95,0.1],[0.05,0.9],[0.1,0.95],[0.9,0.9]]) {
+      cornerTotal++;
+      if (sample(xx, yy) > 0) cornerNonZero++;
+    }
+    const personCategoryIsNonZero = (centerNonZero / Math.max(1, centerTotal)) >= (cornerNonZero / Math.max(1, cornerTotal));
+
     const alpha = new Uint8ClampedArray(w * h);
     for (let y = 0; y < h; y++) {
       const my = Math.min(maskH - 1, Math.floor((y / h) * maskH));
       for (let x = 0; x < w; x++) {
         const mx = Math.min(maskW - 1, Math.floor((x / w) * maskW));
         const maskVal = maskData[my * maskW + mx];
-        alpha[y * w + x] = maskVal > 0 ? 255 : 0;
+        const isPerson = personCategoryIsNonZero ? (maskVal > 0) : (maskVal === 0);
+        alpha[y * w + x] = isPerson ? 255 : 0;
       }
     }
     // Feather edges (small box blur on alpha).
