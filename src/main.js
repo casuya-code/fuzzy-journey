@@ -11,7 +11,7 @@ import { exportVideo, downloadBlob } from './export/videoExporter.js';
 import { extractAudioFromVideo, audioBufferToStream } from './export/audioExtractor.js';
 import { initTimelineControls } from './ui/timelineControls.js';
 import { openExportModal } from './ui/exportModal.js';
-import { initUploadPanel } from './ui/uploadPanel.js';
+import { initUploadPanel, wireDropZone } from './ui/uploadPanel.js';
 import { Texture, Sprite } from 'pixi.js';
 
 // --- Extraction UI ---
@@ -30,6 +30,7 @@ const importMotionBtn = document.getElementById('import-motion-btn');
 const motionImportInput = document.getElementById('motion-import-input');
 const saveProjectBtn = document.getElementById('save-project-btn');
 const loadProjectBtn = document.getElementById('load-project-btn');
+const resetProjectBtn = document.getElementById('reset-project-btn');
 const projectImportInput = document.getElementById('project-import-input');
 const mirrorMotionToggle = document.getElementById('mirror-motion');
 const engineStatus = document.getElementById('engine-status');
@@ -406,6 +407,29 @@ function handleSaveProject() {
   const blob = new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' });
   downloadBlob(blob, 'dance-project.json');
   setStatus('Project saved (motion + settings + pins).', 'ready');
+}
+
+function handleResetProject() {
+  stopPlayback();
+  resetResults();
+  clearStageRigs();
+  selectedFile = null;
+  videoInput.value = '';
+  photoInput.value = '';
+  if (pinner) { pinner.destroy(); pinner = null; }
+  pinnerHost.innerHTML = '<div class="pinner-placeholder">Photo preview will appear here.</div>';
+  if (photoObjectUrl) { URL.revokeObjectURL(photoObjectUrl); photoObjectUrl = null; }
+  motionRecord = null;
+  extraction = null;
+  trimRange = { start: 0, end: 0 };
+  timeline?.setDuration(0);
+  timeline?.setRange({ start: 0, end: 0 });
+  mirrorMotion = false;
+  if (mirrorMotionToggle) mirrorMotionToggle.checked = false;
+  setStatus('Project reset.', 'info');
+  setPinnerStatus('Upload a photo to place joint pins.');
+  setStageStatus('Build a rig to preview animation.');
+  updatePlayControls();
 }
 
 async function handleLoadProject(file) {
@@ -1003,6 +1027,13 @@ initUploadPanel({
   },
 });
 
+wireDropZone(document.querySelector('.video-wrap'), (file) => {
+  if (file?.type?.startsWith('video/')) handleVideoSelected(file);
+});
+wireDropZone(pinnerHost, (file) => {
+  if (file?.type?.startsWith('image/')) handlePhotoSelected(file);
+});
+
 extractBtn.addEventListener('click', () => { handleExtract(); });
 stopBtn.addEventListener('click', handleStop);
 downloadBtn.addEventListener('click', handleDownload);
@@ -1019,6 +1050,7 @@ projectImportInput.addEventListener('change', (e) => {
   handleLoadProject(file);
   projectImportInput.value = '';
 });
+resetProjectBtn.addEventListener('click', handleResetProject);
 mirrorMotionToggle.addEventListener('change', () => {
   mirrorMotion = !!mirrorMotionToggle.checked;
   // Refresh current frame/rig pose.
