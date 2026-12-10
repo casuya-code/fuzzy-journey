@@ -13,7 +13,7 @@ import { initTimelineControls } from './ui/timelineControls.js';
 import { openExportModal } from './ui/exportModal.js';
 import { initUploadPanel, wireDropZone } from './ui/uploadPanel.js';
 import { saveProjectToServer, loadProjectFromServer, transcodeExportToMp4 } from './services/backend.js';
-import { Texture, Sprite } from 'pixi.js';
+import { Texture, Sprite, Assets } from 'pixi.js';
 
 // --- Extraction UI ---
 const videoInput = document.getElementById('video-input');
@@ -752,7 +752,7 @@ async function buildRigFromCurrentPhoto({ replace = false } = {}) {
     clearStageRigs();
   }
 
-  const texture = await Texture.from(photoObjectUrl);
+  const texture = await Assets.load(photoObjectUrl);
   const pins = pinner.getPins();
   const newRig = createMeshRig({ texture, pins, options: { showDebug: debugRig } });
   if (dancerManager) dancerManager.addDancer(newRig);
@@ -1216,7 +1216,7 @@ bgImageInput.addEventListener('change', async (e) => {
   const s = await ensureStage();
   const url = URL.createObjectURL(file);
   try {
-    const texture = await Texture.from(url);
+    const texture = await Assets.load(url);
     bgImageTexture = texture;
     if (bgSprite) {
       try { s.world.removeChild(bgSprite); bgSprite.destroy(); } catch {}
