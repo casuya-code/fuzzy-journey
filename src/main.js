@@ -48,6 +48,8 @@ const resetLayoutBtn = document.getElementById('reset-layout-btn');
 const removeDancerBtn = document.getElementById('remove-dancer-btn');
 const exportBtn = document.getElementById('export-btn');
 const dancerScaleInput = document.getElementById('dancer-scale');
+const flipDancerBtn = document.getElementById('flip-dancer-btn');
+const bgColorInput = document.getElementById('bg-color');
 const aspectSelect = document.getElementById('aspect-select');
 const speedSelect = document.getElementById('speed-select');
 const stageStatus = document.getElementById('stage-status');
@@ -819,6 +821,7 @@ function updatePlayControls() {
   clearStageBtn.disabled = rigs.length === 0 || isExporting;
   resetLayoutBtn.disabled = rigs.length === 0 || isExporting;
   removeDancerBtn.disabled = !selectedRig || isExporting;
+  flipDancerBtn.disabled = !selectedRig || isExporting;
   exportBtn.disabled = !(hasMotion && hasRig) || isExporting;
 }
 
@@ -977,19 +980,35 @@ removeDancerBtn.addEventListener('click', () => {
   updatePlayControls();
   setStageStatus(`Removed dancer. ${rigs.length} remaining.`, 'info');
 });
+
+flipDancerBtn.addEventListener('click', () => {
+  if (!selectedRig) return;
+  const b = selectedRig.container.getBounds();
+  const cx = b.x + b.width / 2;
+  selectedRig.container.scale.x *= -1;
+  const b2 = selectedRig.container.getBounds();
+  const cx2 = b2.x + b2.width / 2;
+  selectedRig.container.x += cx - cx2;
+});
 dancerScaleInput.addEventListener('input', () => {
   if (!selectedRig) return;
-  const base = selectedRig.baseScale || selectedRig.container.scale.x || 1;
+  const base = selectedRig.baseScale || Math.abs(selectedRig.container.scale.x) || 1;
   const factor = base * (Number(dancerScaleInput.value) / 100);
+  const sign = selectedRig.container.scale.x < 0 ? -1 : 1;
   const b = selectedRig.container.getBounds();
   const cx = b.x + b.width / 2;
   const cy = b.y + b.height / 2;
-  selectedRig.container.scale.set(Math.max(0.05, factor));
+  selectedRig.container.scale.set(Math.max(0.05, factor) * sign, Math.max(0.05, factor));
   const b2 = selectedRig.container.getBounds();
   const cx2 = b2.x + b2.width / 2;
   const cy2 = b2.y + b2.height / 2;
   selectedRig.container.x += cx - cx2;
   selectedRig.container.y += cy - cy2;
+});
+
+bgColorInput.addEventListener('input', async () => {
+  const s = await ensureStage();
+  s.setBackground(bgColorInput.value);
 });
 exportBtn.addEventListener('click', () => { handleExport(); });
 playBtn.addEventListener('click', handlePlay);
