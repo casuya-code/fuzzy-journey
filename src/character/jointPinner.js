@@ -226,7 +226,7 @@ export function createJointPinner({ container, imageUrl, initialPins, onChange }
     if (!joint) return;
     state.activeJoint = joint;
     state.pointerId = e.pointerId;
-    stage.setPointerCapture?.(e.pointerId);
+    try { svg.setPointerCapture(e.pointerId); } catch {}
     e.preventDefault();
   }
 
@@ -239,20 +239,21 @@ export function createJointPinner({ container, imageUrl, initialPins, onChange }
     render();
   }
 
-  function onPointerUp(e) {
-    if (state.pointerId !== null && e.pointerId !== state.pointerId) return;
-    if (state.activeJoint) {
-      state.activeJoint = null;
-      state.pointerId = null;
-      emitChange();
-    }
+  function endDrag(e) {
+    if (state.pointerId !== null && e?.pointerId !== undefined && e.pointerId !== state.pointerId) return;
+    if (!state.activeJoint) return;
+    state.activeJoint = null;
+    state.pointerId = null;
+    emitChange();
   }
 
   svg.addEventListener('pointerdown', onPointerDown);
   svg.addEventListener('pointermove', onPointerMove);
-  svg.addEventListener('pointerup', onPointerUp);
-  svg.addEventListener('pointercancel', onPointerUp);
-  svg.addEventListener('lostpointercapture', onPointerUp);
+  svg.addEventListener('pointerup', endDrag);
+  svg.addEventListener('pointercancel', endDrag);
+  svg.addEventListener('lostpointercapture', endDrag);
+  window.addEventListener('pointerup', endDrag);
+  window.addEventListener('pointercancel', endDrag);
 
   render();
 
@@ -267,9 +268,11 @@ export function createJointPinner({ container, imageUrl, initialPins, onChange }
       state.destroyed = true;
       svg.removeEventListener('pointerdown', onPointerDown);
       svg.removeEventListener('pointermove', onPointerMove);
-      svg.removeEventListener('pointerup', onPointerUp);
-      svg.removeEventListener('pointercancel', onPointerUp);
-      svg.removeEventListener('lostpointercapture', onPointerUp);
+      svg.removeEventListener('pointerup', endDrag);
+      svg.removeEventListener('pointercancel', endDrag);
+      svg.removeEventListener('lostpointercapture', endDrag);
+      window.removeEventListener('pointerup', endDrag);
+      window.removeEventListener('pointercancel', endDrag);
       container.innerHTML = '';
     },
   };
