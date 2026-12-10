@@ -46,6 +46,7 @@ const pauseBtn = document.getElementById('pause-btn');
 const clearStageBtn = document.getElementById('clear-stage-btn');
 const resetLayoutBtn = document.getElementById('reset-layout-btn');
 const removeDancerBtn = document.getElementById('remove-dancer-btn');
+const screenshotBtn = document.getElementById('screenshot-btn');
 const exportBtn = document.getElementById('export-btn');
 const dancerScaleInput = document.getElementById('dancer-scale');
 const flipDancerBtn = document.getElementById('flip-dancer-btn');
@@ -824,6 +825,7 @@ function updatePlayControls() {
   resetLayoutBtn.disabled = rigs.length === 0 || isExporting;
   removeDancerBtn.disabled = !selectedRig || isExporting;
   flipDancerBtn.disabled = !selectedRig || isExporting;
+  screenshotBtn.disabled = !hasRig || isExporting;
   exportBtn.disabled = !(hasMotion && hasRig) || isExporting;
 }
 
@@ -1026,18 +1028,26 @@ bgImageInput.addEventListener('change', async (e) => {
     }
     bgSprite = new Sprite(texture);
     bgSprite.label = 'bg-image';
-    // Fit to stage.
     const ss = s.size;
     const scale = Math.max(ss.w / texture.width, ss.h / texture.height);
     bgSprite.scale.set(scale);
     bgSprite.x = (ss.w - texture.width * scale) / 2;
     bgSprite.y = (ss.h - texture.height * scale) / 2;
-    // Insert above background layer (index 1).
     s.world.addChildAt(bgSprite, 1);
     setStageStatus('Background image applied.', 'ready');
   } finally {
-    // keep url? texture may need it; revoke later is safer but can break. leave it.
+    // keep url for texture
   }
+});
+
+screenshotBtn.addEventListener('click', async () => {
+  if (!stage) return;
+  stage.app.renderer.render(stage.app.stage);
+  const canvas = stage.app.canvas;
+  canvas.toBlob((blob) => {
+    if (!blob) return;
+    downloadBlob(blob, `dance-frame-${Date.now()}.png`);
+  }, 'image/png');
 });
 exportBtn.addEventListener('click', () => { handleExport(); });
 playBtn.addEventListener('click', handlePlay);
