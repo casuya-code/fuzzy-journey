@@ -53,7 +53,7 @@ export async function loadPoseModel(opts = {}) {
   const {
     wasmRoot = DEFAULT_WASM_ROOT,
     modelAssetPath = DEFAULT_MODEL_URL,
-    numPoses = 1,
+    numPoses = 3,
     runningMode = 'VIDEO',
   } = opts;
 
@@ -164,6 +164,35 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+function pickCenterPose(poses, preferredIndex = null) {
+  if (!Array.isArray(poses) || poses.length === 0) return null;
+  if (preferredIndex != null && poses[preferredIndex]) {
+    const p = poses[preferredIndex];
+    p._sourceIndex = preferredIndex;
+    return p;
+  }
+  // Pick pose whose hip midpoint is closest to horizontal center (x=0.5).
+  let best = null;
+  let bestDist = Infinity;
+  for (let i = 0; i < poses.length; i++) {
+    const lm = poses[i];
+    if (!lm || lm.length < 25) continue;
+    const leftHip = lm[23];
+    const rightHip = lm[24];
+    const cx = (leftHip && rightHip) ? ((leftHip.x + rightHip.x) / 2) : (lm[0]?.x ?? 0.5);
+    const dist = Math.abs(cx - 0.5);
+    // Prefer more visible pose when distances are similar.
+    const vis = ((leftHip?.visibility ?? 0) + (rightHip?.visibility ?? 0)) / 2;
+    const score = dist - vis * 0.05;
+    if (score < bestDist) {
+      bestDist = score;
+      best = lm;
+      best._sourceIndex = i;
+    }
+  }
+  return best || poses[0] || null;
+}
+
 /**
  * Extract pose landmarks from a video source frame-by-frame.
  *
@@ -188,6 +217,7 @@ export async function extractPoseFromVideo({
   maxDuration,
   smooth = true,
   smoothing = {},
+  crop = null, // {x,y,w,h} normalized 0..1
   onProgress,
   onFrame,
   signal,
@@ -243,6 +273,14 @@ export async function extractPoseFromVideo({
     // lifetime of the landmarker instance. Offset if this instance was used before.
     let lastTimestampMs = Number(landmarker.__dmLastTimestampMs ?? -1);
 
+    // Optional crop canvas (helps isolate one dancer in multi-person videos).
+    let cropCanvas = null;
+    let cropCtx = null;
+    if (crop && crop.w > 0 && crop.h > 0) {
+      cropCanvas = document.createElement('canvas');
+      cropCtx = cropCanvas.getContext('2d');
+    }
+
     for (let i = 0; i < totalFrames; i++) {
       throwIfAborted();
 
@@ -260,9 +298,21 @@ export async function extractPoseFromVideo({
       lastTimestampMs = timestampMs;
       landmarker.__dmLastTimestampMs = timestampMs;
 
-      const result = landmarker.detectForVideo(video, timestampMs);
-      const pose = result?.landmarks?.[0] || null;
-      const world = result?.worldLandmarks?.[0] || null;
+      let detectSource = video;
+      if (cropCanvas && cropCtx) {
+        const sx = Math.floor((crop.x || 0) * video.videoWidth);
+        const sy = Math.floor((crop.y || 0) * video.videoHeight);
+        const sw = Math.floor((crop.w || 1) * video.videoWidth);
+        const sh = Math.floor((crop.h || 1) * video.videoHeight);
+        cropCanvas.width = Math.max(1, sw);
+        cropCanvas.height = Math.max(1, sh);
+        cropCtx.drawImage(video, sx, sy, sw, sh, 0, 0, cropCanvas.width, cropCanvas.height);
+        detectSource = cropCanvas;
+      }
+
+      const result = landmarker.detectForVideo(detectSource, timestampMs);
+      const pose = pickCenterPose(result?.landmarks || []);
+      const world = pickCenterPose(result?.worldLandmarks || [], pose?._sourceIndex);
 
       const frame = {
         index: i,

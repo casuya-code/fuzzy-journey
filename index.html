@@ -28,6 +28,12 @@
           <div class="video-wrap">
             <video id="source-video" controls playsinline></video>
             <canvas id="pose-overlay" class="pose-overlay"></canvas>
+            <div id="crop-box" class="crop-box" style="display:none;"></div>
+          </div>
+          <div class="field crop-controls">
+            <label class="inline-field"><input id="crop-enable" type="checkbox" /> <span>Crop to dancer</span></label>
+            <label class="inline-field"><span>Crop X</span><input id="crop-x" type="range" min="0" max="100" value="25" /></label>
+            <label class="inline-field"><span>Crop W</span><input id="crop-w" type="range" min="10" max="100" value="50" /></label>
           </div>
           <div class="actions">
             <button id="extract-btn" class="primary" disabled>Extract motion</button>

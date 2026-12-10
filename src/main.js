@@ -25,6 +25,10 @@ const statusEl = document.getElementById('extract-status');
 const progressBar = document.getElementById('extract-progress');
 const progressLabel = document.getElementById('extract-progress-label');
 const frameScrub = document.getElementById('frame-scrub');
+const cropEnable = document.getElementById('crop-enable');
+const cropX = document.getElementById('crop-x');
+const cropW = document.getElementById('crop-w');
+const cropBox = document.getElementById('crop-box');
 const anglesReadout = document.getElementById('angles-readout');
 const downloadBtn = document.getElementById('download-btn');
 const importMotionBtn = document.getElementById('import-motion-btn');
@@ -71,6 +75,7 @@ const stageHost = document.getElementById('stage-host');
 let selectedFile = null;
 let extraction = null;
 let motionRecord = null;
+let extractionCrop = null;
 let landmarker = null;
 let abortController = null;
 let currentVideoObjectUrl = null;
@@ -171,6 +176,7 @@ function setStageStatus(message, tone = 'info') {
 function resetResults() {
   extraction = null;
   motionRecord = null;
+  extractionCrop = null;
   frameScrub.value = '0';
   frameScrub.max = '0';
   frameScrub.disabled = true;
@@ -189,14 +195,55 @@ function clearOverlay() {
   ctx.clearRect(0, 0, overlay.width, overlay.height);
 }
 
+function getCropSettings() {
+  if (!cropEnable?.checked) return null;
+  const xPct = clamp(Number(cropX?.value ?? 25), 0, 100) / 100;
+  const wPct = clamp(Number(cropW?.value ?? 50), 10, 100) / 100;
+  const x = clamp(xPct, 0, 1 - wPct);
+  return { x, y: 0, w: wPct, h: 1 };
+}
+
+function updateCropBox() {
+  if (!cropBox) return;
+  const crop = getCropSettings();
+  if (!crop || !videoEl.videoWidth) {
+    cropBox.style.display = 'none';
+    return;
+  }
+  const rect = getVideoContentRect(videoEl);
+  cropBox.style.display = 'block';
+  cropBox.style.left = `${rect.x + rect.w * crop.x}px`;
+  cropBox.style.top = `${rect.y}px`;
+  cropBox.style.width = `${rect.w * crop.w}px`;
+  cropBox.style.height = `${rect.h}px`;
+}
+
+function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
+
+function getVideoContentRect(video) {
+  const vw = video.videoWidth || 0;
+  const vh = video.videoHeight || 0;
+  const ew = video.clientWidth || 0;
+  const eh = video.clientHeight || 0;
+  if (!vw || !vh || !ew || !eh) return { x: 0, y: 0, w: ew, h: eh, scale: 1 };
+  const scale = Math.min(ew / vw, eh / vh);
+  const w = vw * scale;
+  const h = vh * scale;
+  return { x: (ew - w) / 2, y: (eh - h) / 2, w, h, scale };
+}
+
 function syncOverlaySize() {
   const w = videoEl.videoWidth || 0;
   const h = videoEl.videoHeight || 0;
   if (!w || !h) return;
+  const rect = getVideoContentRect(videoEl);
   overlay.width = w;
   overlay.height = h;
-  overlay.style.width = '100%';
-  overlay.style.height = '100%';
+  overlay.style.width = `${rect.w}px`;
+  overlay.style.height = `${rect.h}px`;
+  overlay.style.left = `${rect.x}px`;
+  overlay.style.top = `${rect.y}px`;
+  updateCropBox();
 }
 
 function drawPoseFrame(frame) {
@@ -208,6 +255,9 @@ function drawPoseFrame(frame) {
 
   const w = overlay.width;
   const h = overlay.height;
+  const crop = extractionCrop;
+  const mapX = (x) => ((crop ? (crop.x + x * crop.w) : x) * w);
+  const mapY = (y) => ((crop ? (crop.y + y * crop.h) : y) * h);
   const connections = [
     [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
     [11, 23], [12, 24], [23, 24], [23, 25], [25, 27],
@@ -224,8 +274,8 @@ function drawPoseFrame(frame) {
     if (!pa || !pb) continue;
     if ((pa.visibility ?? 1) < 0.2 || (pb.visibility ?? 1) < 0.2) continue;
     ctx.beginPath();
-    ctx.moveTo(pa.x * w, pa.y * h);
-    ctx.lineTo(pb.x * w, pb.y * h);
+    ctx.moveTo(mapX(pa.x), mapY(pa.y));
+    ctx.lineTo(mapX(pb.x), mapY(pb.y));
     ctx.stroke();
   }
 
@@ -233,7 +283,7 @@ function drawPoseFrame(frame) {
     const p = landmarks[i];
     if (!p || (p.visibility ?? 1) < 0.2) continue;
     ctx.beginPath();
-    ctx.arc(p.x * w, p.y * h, Math.max(3, w * 0.006), 0, Math.PI * 2);
+    ctx.arc(mapX(p.x), mapY(p.y), Math.max(3, w * 0.006), 0, Math.PI * 2);
     ctx.fill();
   }
 }
@@ -318,12 +368,15 @@ async function handleExtract() {
   try {
     const model = await ensureModelLoaded();
 
+    const crop = getCropSettings();
+    extractionCrop = crop;
     const result = await extractPoseFromVideo({
       videoSource: selectedFile,
       landmarker: model,
       targetFps: 30,
       smooth: true,
       smoothing: { minCutoff: 1.0, beta: 0.02, dCutoff: 1.0 },
+      crop,
       signal: abortController.signal,
       onProgress: (p) => {
         if (typeof p.percent === 'number') setProgress(p.percent);
@@ -1105,12 +1158,25 @@ projectImportInput.addEventListener('change', (e) => {
 saveServerBtn.addEventListener('click', () => { handleSaveProjectToServer(); });
 loadServerBtn.addEventListener('click', () => { handleLoadProjectFromServer(); });
 resetProjectBtn.addEventListener('click', handleResetProject);
+for (const el of [cropEnable, cropX, cropW]) {
+  el?.addEventListener('input', updateCropBox);
+  el?.addEventListener('change', updateCropBox);
+}
 mirrorMotionToggle.addEventListener('change', () => {
   mirrorMotion = !!mirrorMotionToggle.checked;
   // Refresh current frame/rig pose.
   if (extraction?.frames?.length) {
     const idx = Number(frameScrub.value) || 0;
     showFrame(idx);
+  }
+});
+
+window.addEventListener('resize', () => {
+  syncOverlaySize();
+  if (extraction?.frames?.length) {
+    const idx = Number(frameScrub.value) || 0;
+    const frame = extraction.frames[idx];
+    if (frame) drawPoseFrame(frame);
   }
 });
 
