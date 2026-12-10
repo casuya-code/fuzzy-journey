@@ -74,6 +74,7 @@ let rigs = [];
 let selectedRig = null;
 let watermark = null;
 let bgSprite = null;
+let bgImageTexture = null;
 let playbackRaf = null;
 let playbackStart = 0;
 let playbackOffset = 0;
@@ -1022,6 +1023,17 @@ debugRigToggle.addEventListener('change', () => {
   for (const r of rigs) r.setDebug?.(debugRig);
 });
 
+function fitBackgroundImage() {
+  if (!bgSprite || !stage || !bgImageTexture) return;
+  const ss = stage.size;
+  const texW = bgImageTexture.width || 1;
+  const texH = bgImageTexture.height || 1;
+  const scale = Math.max(ss.w / texW, ss.h / texH);
+  bgSprite.scale.set(scale);
+  bgSprite.x = (ss.w - texW * scale) / 2;
+  bgSprite.y = (ss.h - texH * scale) / 2;
+}
+
 bgImageInput.addEventListener('change', async (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
@@ -1029,18 +1041,15 @@ bgImageInput.addEventListener('change', async (e) => {
   const url = URL.createObjectURL(file);
   try {
     const texture = await Texture.from(url);
+    bgImageTexture = texture;
     if (bgSprite) {
       try { s.world.removeChild(bgSprite); bgSprite.destroy(); } catch {}
       bgSprite = null;
     }
     bgSprite = new Sprite(texture);
     bgSprite.label = 'bg-image';
-    const ss = s.size;
-    const scale = Math.max(ss.w / texture.width, ss.h / texture.height);
-    bgSprite.scale.set(scale);
-    bgSprite.x = (ss.w - texture.width * scale) / 2;
-    bgSprite.y = (ss.h - texture.height * scale) / 2;
     s.world.addChildAt(bgSprite, 1);
+    fitBackgroundImage();
     setStageStatus('Background image applied.', 'ready');
   } finally {
     // keep url for texture
@@ -1073,6 +1082,7 @@ aspectSelect.addEventListener('change', async () => {
   const s = await ensureStage();
   s.setAspect(aspect);
   if (watermark) watermark.layout(s.size.w, s.size.h);
+  fitBackgroundImage();
   layoutRigsOnStage();
 });
 
